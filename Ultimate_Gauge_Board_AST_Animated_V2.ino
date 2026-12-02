@@ -905,7 +905,7 @@ void setup(void) {
   drivers_init();
   Serial.println("3: Drivers init");
   
-  set_backlight(40);
+  set_backlight(10);  // 10% duty: same brightness the old set_backlight(40) gave before the scaling fix
   Serial.println("4: Backlight set");
   
   screens_init();
@@ -1049,6 +1049,11 @@ void report_memory() {
                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                 (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+
+  uint32_t frames, avg_us, max_us;
+  lvgl_take_render_stats(&frames, &avg_us, &max_us);
+  Serial.printf("RENDER: %lu frames in %u ms, avg %lu us, max %lu us\n",
+                (unsigned long)frames, (unsigned)MEM_REPORT_MS, (unsigned long)avg_us, (unsigned long)max_us);
 #endif
 }
 

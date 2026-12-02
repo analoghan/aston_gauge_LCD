@@ -304,8 +304,8 @@ void st7701_init() {
     .clk_src = LCD_CLK_SRC_XTAL,
     .timings =  {
       .pclk_hz = ESP_PANEL_LCD_RGB_TIMING_FREQ_HZ,
-      .h_res = ESP_PANEL_LCD_HEIGHT,
-      .v_res = ESP_PANEL_LCD_WIDTH,
+      .h_res = ESP_PANEL_LCD_WIDTH,
+      .v_res = ESP_PANEL_LCD_HEIGHT,
       .hsync_pulse_width = ESP_PANEL_LCD_RGB_TIMING_HPW,
       .hsync_back_porch = ESP_PANEL_LCD_RGB_TIMING_HBP,
       .hsync_front_porch = ESP_PANEL_LCD_RGB_TIMING_HFP,
@@ -350,7 +350,7 @@ void st7701_init() {
       .disp_active_low = 0,
       .refresh_on_demand = 0,
       .fb_in_psram = true,
-      .double_fb = true,
+      .double_fb = false,
       .no_fb = 0,
       .bb_invalidate_cache = 0,
     },
@@ -391,7 +391,9 @@ void set_backlight(uint8_t light) {
     light = backlight_max;
   }
 
-  uint32_t backlight = (light * 255) / backlight_max;
+  // Scale 0-100 to the full PWM range (10-bit = 0-1023). This used to scale to 0-255,
+  // so set_backlight(100) only reached ~25% duty.
+  uint32_t backlight = ((uint32_t)light * ((1u << resolution) - 1)) / backlight_max;
   ledcWrite(LCD_BACKLIGHT_PIN, backlight);
 }
 

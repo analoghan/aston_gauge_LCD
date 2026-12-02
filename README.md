@@ -16,7 +16,7 @@ An automotive gauge display built on the ESP32-S3 with the LVGL graphics library
 ## Hardware
 
 - ESP32-S3 with OPI PSRAM
-- ST7701 960×960 RGB panel. The UI renders a 240×960 strip, offset on the panel in `LVGL_Driver.cpp`
+- HD371001C40 3.7" 240×960 bar panel (Adafruit 5799), ST7701S over SPI (init) + RGB. The controller scans 360×960 with the first 120 columns hidden, so the 240×960 UI is drawn at x offset 120 (`LVGL_Driver.cpp`). Pixel clock and refresh rate are set in `Display_ST7701.h`; `PANEL_TIMING_LEGACY` restores the old 960×960 timing
 - TCA9554PWR I2C GPIO expander (I2C on GPIO 15 SDA / 7 SCL) for the display reset and chip select, plus button inputs
 - CAN transceiver on GPIO 5 (TX) / GPIO 4 (RX), 500 kbps
 
@@ -180,7 +180,7 @@ To show a new CAN value:
 Edit the color lambdas in `SCREENS`, for example `(v > 0 && v < 20) ? COLOR_RED : COLOR_WHITE` for oil pressure.
 
 ### Fonts and styles
-Edit `init_styles()` in `Screens.cpp`. Text is rotated 90° with `lv_style_set_transform_angle`. To regenerate a font, use the `lv_font_conv` options recorded in the header of each font file.
+Edit `init_styles()` in `Screens.cpp`. The UI is laid out landscape (960×240, as seen in the car), and `lvgl_flush_callback()` in `LVGL_Driver.cpp` rotates it onto the sideways-mounted panel, so labels and images need no rotation of their own. Images in `images/` are stored upright (landscape). To regenerate a font, use the `lv_font_conv` options recorded in the header of each font file.
 
 ## License
 
