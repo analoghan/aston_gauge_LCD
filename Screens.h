@@ -35,6 +35,9 @@ void init_styles(void);
 // Set gauge titles and reset values when the screen mode changes
 void update_screen_labels(const char *left_title, const char *right_title);
 
+// Replace one gauge's title while a screen is shown (for titles that follow the data)
+void set_gauge_title(bool right, const char *title);
+
 // Callback functions
 void on_main_screen_loaded(void);  // Implemented in the main sketch
 void boot_scr1_loaded_cb(lv_event_t *e);

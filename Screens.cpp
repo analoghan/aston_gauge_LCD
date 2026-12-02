@@ -250,6 +250,11 @@ void update_screen_labels(const char *left_title, const char *right_title) {
   lv_obj_set_style_text_color(right_label_value, lv_color_make(255, 255, 255), LV_PART_MAIN);
 }
 
+// Replace one gauge's title (right = right-hand gauge). LVGL copies the text.
+void set_gauge_title(bool right, const char *title) {
+  lv_label_set_text(right ? right_title_label : left_title_label, title);
+}
+
 // build the screens
 void screens_init(void) {
   init_styles();  // Initialize reusable styles first

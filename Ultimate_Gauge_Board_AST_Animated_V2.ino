@@ -58,7 +58,8 @@ volatile unsigned long last_warning_time = 0;
 // CAN DATA STRUCTURES
 // ============================================================================
 
-// Every value shown on a gauge. Raw values are stored as received from the M1 ECU (pre-scaling).
+// Every value shown on a gauge. Raw values are stored as received from the M1 ECU (pre-scaling),
+// sign-extended for signed signals.
 enum SignalId {
   SIG_COOLANT_TEMP,   // 0x649 B0,    x1 -40 offset → °C
   SIG_OIL_PRESS,      // 0x644 B6-7,  x0.1 kPa
@@ -73,13 +74,19 @@ enum SignalId {
   SIG_CRUISE_ENABLE,  // 0x661 B0 bits 7-6: 0 = Disabled, 1 = Cruise Control, 2 = Speed Limit
   SIG_CRUISE_ON,      // 0x661 B0 bit 5:    1 = cruise engaged
   SIG_CRUISE_SET_SPEED, // 0x661 Cruise_Speed_Display (12 bits), x0.1 km/h
+  SIG_OIL_TEMP,       // 0x649 B1,    x1 -40 offset → °C
+  SIG_IAT,            // 0x640 B4-5,  signed x0.1 °C
+  SIG_GEARBOX_TEMP,   // 0x64F B4,    x1 -40 offset → °C
+  SIG_FUEL_TEMP,      // 0x649 B2,    x1 -40 offset → °C
+  SIG_IGN_TIMING,     // 0x642 B4-5,  signed x0.1 °
+  SIG_KNOCK_RETARD,   // Worst cylinder's Ignition_Cyl_N_Trim_Knock (0x64B cyl 1-8, 0x65A cyl 9-12), x0.1 °
   SIG_COUNT
 };
 
 // Live state of one signal. Shared between CAN task and main loop: hold display_data_mutex.
 typedef struct {
-  uint16_t raw;                 // Latest raw value
-  uint16_t max;                 // Peak raw value (for peak recall)
+  int32_t  raw;                 // Latest raw value
+  int32_t  max;                 // Peak raw value (for peak recall), tracked whatever screen is shown
   bool     valid;               // Received within CAN_DATA_TIMEOUT_MS (false = show "--")
   bool     updated;             // New data or validity change since the display last consumed it
   unsigned long last_update;    // millis() of last CAN update (0 = never received)
@@ -94,6 +101,13 @@ SemaphoreHandle_t display_data_mutex = NULL;
 // Standard sea-level pressure is used until a plausible 0x64A value arrives.
 #define AMBIENT_FALLBACK_KPA 101.3f
 volatile float ambient_press_kpa = AMBIENT_FALLBACK_KPA;
+
+// Knock retard per cylinder (raw x0.1 °), from 0x64B (cylinders 1-8) and 0x65A (9-12).
+// SIG_KNOCK_RETARD holds the worst of them. Hold display_data_mutex.
+#define KNOCK_CYLINDERS 12
+uint8_t knock_trim[KNOCK_CYLINDERS] = {};
+uint8_t knock_worst_cyl = 0;  // Cylinder (1-based) with the most retard now; 0 = no retard
+uint8_t knock_peak_cyl = 0;   // Cylinder that set the peak shown in peak recall; 0 = none
 
 // ============================================================================
 // SCREEN DEFINITIONS
@@ -114,6 +128,9 @@ typedef struct {
   uint8_t     decimals;               // 0 = integer, 1 = one decimal place
   lv_color_t (*color)(float value);   // Text color for a scaled value (NULL = always white)
   const char *(*text)(float value);   // Show this text instead of the number (NULL = numeric)
+  // Title that changes with the data (NULL = fixed title). recall = peak recall is showing.
+  // Called with display_data_mutex held.
+  void (*dynamic_title)(char *buf, size_t len, bool recall);
 } GaugeDef;
 
 typedef struct {
@@ -160,7 +177,30 @@ static const ScreenDef SCREENS[] = {
     { "Ethanol %",   SIG_ETHANOL,      [](float r) { return r; }, 0, NULL },
     { "Battery V",   SIG_BATTERY,      [](float r) { return r * 0.1f; }, 1, NULL },
   },
-  { // 5: Cruise control - only selectable while cruise is enabled, auto-selected when a speed is set
+  { // 5: Oil temp / intake air temp
+    { "Oil °F",      SIG_OIL_TEMP,     [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
+      [](float v) { return (v < 150) ? COLOR_BLUE : (v >= 260) ? COLOR_RED : COLOR_WHITE; } },
+    { "IAT °F",      SIG_IAT,          [](float r) { return r * 0.1f * 9.0f / 5.0f + 32.0f; }, 0,
+      [](float v) { return (v >= 140) ? COLOR_RED : COLOR_WHITE; } },
+  },
+  { // 6: Gearbox temp / fuel temp
+    { "Trans °F",    SIG_GEARBOX_TEMP, [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
+      [](float v) { return (v >= 250) ? COLOR_RED : COLOR_WHITE; } },
+    { "Fuel °F",     SIG_FUEL_TEMP,    [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
+      [](float v) { return (v >= 140) ? COLOR_RED : COLOR_WHITE; } },
+  },
+  { // 7: Ignition timing / knock retard (worst cylinder, named in the title)
+    { "Timing °",    SIG_IGN_TIMING,   [](float r) { return r * 0.1f; }, 1, NULL },
+    { "Knock",       SIG_KNOCK_RETARD, [](float r) { return r * 0.1f; }, 1,
+      [](float v) { return (v >= 1.0f) ? COLOR_RED : COLOR_WHITE; }, NULL,
+      [](char *buf, size_t len, bool recall) {
+        uint8_t cyl = recall ? knock_peak_cyl : knock_worst_cyl;
+        if (cyl) snprintf(buf, len, "Knock Cyl %u", (unsigned)cyl);
+        else snprintf(buf, len, "Knock");
+      } },
+  },
+  { // 8: Cruise control - only selectable while cruise is enabled, auto-selected when a speed is set
+    // Must stay last (SCREEN_CRUISE)
     { "Cruise",      SIG_CRUISE_ON,    [](float r) { return r; }, 0,
       [](float v) { return (v >= 1) ? COLOR_GREEN : COLOR_WHITE; },
       [](float v) { return (v >= 1) ? "On" : "Off"; } },
@@ -170,7 +210,7 @@ static const ScreenDef SCREENS[] = {
 };
 
 const uint8_t NUM_SCREENS = sizeof(SCREENS) / sizeof(SCREENS[0]);
-const uint8_t SCREEN_CRUISE = 5; // Index of the cruise screen in SCREENS
+const uint8_t SCREEN_CRUISE = NUM_SCREENS - 1; // The cruise screen is always last in SCREENS
 
 // Last value/color written to a gauge's label, so LVGL is only touched on change
 typedef struct {
@@ -475,13 +515,31 @@ static inline uint16_t be16(const uint8_t *bytes) {
 }
 
 // Store a new raw reading and track its peak. Caller must hold display_data_mutex.
-void update_signal(SignalId id, uint16_t raw, unsigned long now) {
+void update_signal(SignalId id, int32_t raw, unsigned long now) {
   SignalState &sig = signals[id];
+  if (sig.last_update == 0 || raw > sig.max) sig.max = raw;  // First reading seeds the peak (may be negative)
   sig.raw = raw;
   sig.valid = true;
   sig.updated = true;
   sig.last_update = now;
-  if (raw > sig.max) sig.max = raw;
+}
+
+// Worst cylinder's knock retard into SIG_KNOCK_RETARD, and which cylinder it is.
+// Caller must hold display_data_mutex.
+void update_knock(unsigned long now) {
+  uint8_t worst = 0, cyl = 0;
+  for (int i = 0; i < KNOCK_CYLINDERS; i++) {
+    if (knock_trim[i] > worst) {
+      worst = knock_trim[i];
+      cyl = i + 1;
+    }
+  }
+  knock_worst_cyl = cyl;
+
+  SignalState &sig = signals[SIG_KNOCK_RETARD];
+  bool new_peak = (sig.last_update == 0 || worst > sig.max);
+  update_signal(SIG_KNOCK_RETARD, worst, now);
+  if (new_peak) knock_peak_cyl = cyl;
 }
 
 void receive_can_task(void *arg) {
@@ -547,6 +605,30 @@ void receive_can_task(void *arg) {
         case 0x640:
           // Inlet_Manifold_Pressure: bit 23|16@0+ = B2-B3, x0.1 kPa
           update_signal(SIG_MAP, be16(&message.data[2]), now_msg);
+          // Inlet_Air_Temperature: bit 39|16@0- = B4-B5, signed, x0.1 °C
+          update_signal(SIG_IAT, (int16_t)be16(&message.data[4]), now_msg);
+          break;
+
+        case 0x642:
+          // Ignition_Timing: bit 39|16@0- = B4-B5, signed, x0.1 °
+          update_signal(SIG_IGN_TIMING, (int16_t)be16(&message.data[4]), now_msg);
+          break;
+
+        case 0x64B:
+          // Ignition_Cyl_1..8_Trim_Knock: B0-B7, x0.1 °
+          for (int i = 0; i < 8; i++) knock_trim[i] = message.data[i];
+          update_knock(now_msg);
+          break;
+
+        case 0x65A:
+          // Ignition_Cyl_9..12_Trim_Knock: B0-B3, x0.1 ° (only sent for engines with more than 8 cylinders)
+          for (int i = 0; i < 4; i++) knock_trim[8 + i] = message.data[i];
+          update_knock(now_msg);
+          break;
+
+        case 0x64F:
+          // Gearbox_Temperature: bit 39|8@0+ = B4, x1 -40 °C
+          update_signal(SIG_GEARBOX_TEMP, message.data[4], now_msg);
           break;
 
         case 0x641:
@@ -562,8 +644,11 @@ void receive_can_task(void *arg) {
           break;
 
         case 0x649:
-          // Coolant_Temperature: B0, x1 -40 °C; ECU_Battery_Voltage: B5, x0.1 V
+          // Coolant_Temperature: B0, Engine_Oil_Temperature: B1, Fuel_Temperature: B2 (all x1 -40 °C);
+          // ECU_Battery_Voltage: B5, x0.1 V
           update_signal(SIG_COOLANT_TEMP, message.data[0], now_msg);
+          update_signal(SIG_OIL_TEMP, message.data[1], now_msg);
+          update_signal(SIG_FUEL_TEMP, message.data[2], now_msg);
           update_signal(SIG_BATTERY, message.data[5], now_msg);
           break;
 
@@ -628,10 +713,13 @@ void receive_can_task(void *arg) {
             // Button still held - check for 3-second clear threshold
             if (!max_recall_cleared_this_press && 
                 (now_msg - max_recall_button_press_start >= MAX_CLEAR_HOLD_MS)) {
-              // 3 seconds held - clear max values for current screen
+              // 3 seconds held - clear peaks for the current screen (restart them from the current value)
               const ScreenDef &screen = SCREENS[current_screen_mode];
-              signals[screen.left.signal].max = 0;
-              signals[screen.right.signal].max = 0;
+              signals[screen.left.signal].max = signals[screen.left.signal].raw;
+              signals[screen.right.signal].max = signals[screen.right.signal].raw;
+              if (screen.left.signal == SIG_KNOCK_RETARD || screen.right.signal == SIG_KNOCK_RETARD) {
+                knock_peak_cyl = knock_worst_cyl;
+              }
               max_clear_active = true;
               max_recall_start_time = now_msg;
               max_recall_cleared_this_press = true;
@@ -797,9 +885,10 @@ void update_display_from_can_data(void) {
     last_mode = mode;
   }
 
-  uint16_t left_raw = 0, right_raw = 0;
+  int32_t left_raw = 0, right_raw = 0;
   bool left_missing = false, right_missing = false;
   bool has_update = false;
+  char left_title[24] = "", right_title[24] = "";  // Filled only for gauges with a dynamic title
 
   // --- Snapshot signals under mutex, no nested locks ---
   xSemaphoreTake(display_data_mutex, portMAX_DELAY);
@@ -846,12 +935,29 @@ void update_display_from_can_data(void) {
     left_sig.updated = false;
     right_sig.updated = false;
     has_update = true;
+    if (screen.left.dynamic_title)  screen.left.dynamic_title(left_title, sizeof(left_title), max_recall_active);
+    if (screen.right.dynamic_title) screen.right.dynamic_title(right_title, sizeof(right_title), max_recall_active);
   }
 
   xSemaphoreGive(display_data_mutex);
   // --- End of critical section ---
 
   if (!has_update) return;
+
+  // update_screen_labels() put the fixed title back on a mode change, so forget what was shown
+  static char shown_left_title[24] = "", shown_right_title[24] = "";
+  if (mode_changed) {
+    shown_left_title[0] = '\0';
+    shown_right_title[0] = '\0';
+  }
+  if (left_title[0] && strcmp(left_title, shown_left_title) != 0) {
+    set_gauge_title(false, left_title);
+    strlcpy(shown_left_title, left_title, sizeof(shown_left_title));
+  }
+  if (right_title[0] && strcmp(right_title, shown_right_title) != 0) {
+    set_gauge_title(true, right_title);
+    strlcpy(shown_right_title, right_title, sizeof(shown_right_title));
+  }
 
   update_gauge_label(left_label_value, left_cache, screen.left, screen.left.scale(left_raw), left_missing);
   update_gauge_label(right_label_value, right_cache, screen.right, screen.right.scale(right_raw), right_missing);

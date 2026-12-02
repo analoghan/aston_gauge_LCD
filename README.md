@@ -1,13 +1,13 @@
 # Ultimate Gauge Board - Aston Martin Edition
 
-An automotive gauge display built on the ESP32-S3 with the LVGL graphics library. It shows live data from a MoTeC M1 ECU over CAN, with a boot animation, five data screens, status icons, ECU warnings, peak recall, and an odometer with two trip meters.
+An automotive gauge display built on the ESP32-S3 with the LVGL graphics library. It shows live data from a MoTeC M1 ECU over CAN, with a boot animation, eight data screens, status icons, ECU warnings, peak recall, and an odometer with two trip meters.
 
 ## Features
 
-- **Data screens**: five screens of two values each, cycled by button or CAN keypad, plus a cruise control screen that appears automatically
+- **Data screens**: eight screens of two values each, cycled by button or CAN keypad, plus a cruise control screen that appears automatically
 - **Status icons**: cruise control, traction control, launch control, 2-step, exhaust bypass, and peak recall
 - **ECU warnings**: the display turns red and names the highest-priority active M1 warning
-- **Peak recall**: shows the maximum value of each signal; hold to clear the peaks for the current screen
+- **Peak recall**: shows the maximum value of each signal, recorded whichever screen is shown at the time; hold to clear the peaks for the current screen
 - **Odometer and two trip meters**: distance integrated from vehicle speed and saved to NVS flash
 - **Color-coded values**: thresholds per value (for example, red for low oil pressure)
 - **Missing-data indication**: values show `--` when their CAN data stops arriving
@@ -52,9 +52,14 @@ Every screen also shows the odometer and the selected trip meter. The last scree
 | 2 | Boost (PSI, MAP minus ambient pressure) | Speed (MPH) |
 | 3 | Low-side fuel pressure (PSI). Red < 40 | Injector duty (%). Red ≥ 85 |
 | 4 | Ethanol content (%) | Battery voltage (V) |
-| 5 | Cruise engaged: On (green) / Off | Cruise set speed (MPH) |
+| 5 | Oil temp (°F). Blue < 150, red ≥ 260 | Intake air temp (°F). Red ≥ 140 |
+| 6 | Gearbox temp (°F). Red ≥ 250 | Fuel temp (°F). Red ≥ 140 |
+| 7 | Ignition timing (°) | Knock retard (°) of the worst cylinder, named in the title ("Knock Cyl 3"). Red ≥ 1.0 |
+| 8 | Cruise engaged: On (green) / Off | Cruise set speed (MPH) |
 
-**Cruise screen (5):**
+Peaks are tracked for every signal all the time, so peak recall on a screen shows the highest value since the last clear even if that screen wasn't shown when it happened. Clearing restarts a screen's peaks from the current values. On the knock screen, peak recall names the cylinder that set the peak.
+
+**Cruise screen (8):**
 - You can only select it while cruise is enabled (0x661 `Cruise_Enable` = 1, Cruise Control, or 2, Speed Limit). Otherwise screen cycling skips it.
 - The gauge switches to it automatically when a set speed first appears (`Cruise_Speed_Display` goes from 0 to non-zero). You can still navigate away while cruise stays set.
 - If cruise is disabled, or 0x661 stops arriving, while it is shown, the gauge returns to the last regular screen.
@@ -98,16 +103,20 @@ The TWAI controller accepts all IDs. Filtering is done in software in `receive_c
 | ID | Signals used | Scaling |
 |----|--------------|---------|
 | 0x17C | Keypad: next / previous screen, peak recall | bit flags (see Controls) |
-| 0x640 | Inlet_Manifold_Pressure (B2-3) | ×0.1 kPa absolute |
+| 0x640 | Inlet_Manifold_Pressure (B2-3), Inlet_Air_Temperature (B4-5, signed) | ×0.1 kPa absolute, ×0.1 °C |
+| 0x642 | Ignition_Timing (B4-5, signed) | ×0.1 ° |
 | 0x641 | Fuel_Pressure_Sensor (B4-5), Fuel_Injector_Primary_Duty_Cycle (B6) | ×0.1 kPa, ×1 % |
 | 0x644 | Engine_Oil_Pressure (B6-7) | ×0.1 kPa |
-| 0x649 | Coolant_Temperature (B0), ECU_Battery_Voltage (B5) | ×1 −40 °C, ×0.1 V |
+| 0x649 | Coolant_Temperature (B0), Engine_Oil_Temperature (B1), Fuel_Temperature (B2), ECU_Battery_Voltage (B5) | ×1 −40 °C, ×0.1 V |
+| 0x64B | Ignition_Cyl_1..8_Trim_Knock (B0-7) | ×0.1 ° |
 | 0x64A | Ambient_Pressure (B6-7, signed) | ×0.1 kPa |
 | 0x64C | Warning flags (B5 bits 0–7, B6 bit 7) | bit flags |
 | 0x64E | Traction control (B3 bit 4), launch control (B3 bit 5) | bit flags |
+| 0x64F | Gearbox_Temperature (B4) | ×1 −40 °C |
 | 0x650 | 2-step (B7 bit 6) | bit flag |
 | 0x651 | Exhaust_Lambda_Bank_1 (B2), Exhaust_Lambda_Bank_2 (B3) | ×0.01 λ (×14.7 for AFR) |
 | 0x659 | Vehicle_Speed (B4-5) | ×0.1 km/h |
+| 0x65A | Ignition_Cyl_9..12_Trim_Knock (B0-3), only for engines with more than 8 cylinders | ×0.1 ° |
 | 0x661 | Cruise_Enable (B0 bits 7-6), Cruise_State_On (B0 bit 5), Cruise_Speed_Display (B1 bits 3-0 + B2) | enum, flag, ×0.1 km/h |
 | 0x670 | Fuel_Composition (B5) | ×1 % |
 | 0x6A8 | Exhaust bypass (B5) | non-zero = active |
@@ -169,7 +178,7 @@ All LVGL calls happen in the main loop. Other tasks hand off work through flags 
 ## Customization
 
 ### Changing or adding a screen
-All screens are defined in the `SCREENS` table near the top of the `.ino`. Each side lists its title, signal, scale function, number of decimals, and color rule. A side can also give a `text` function to show words instead of a number (see the cruise screen). A screen can give an `available` function to make it selectable only some of the time. The number of screens is taken from the table.
+All screens are defined in the `SCREENS` table near the top of the `.ino`. Each side lists its title, signal, scale function, number of decimals, and color rule. A side can also give a `text` function to show words instead of a number (see the cruise screen), and a `dynamic_title` function for a title that follows the data (see the knock gauge). A screen can give an `available` function to make it selectable only some of the time. The number of screens is taken from the table. The cruise screen must stay last. Signed CAN values must be sign-extended when decoded (`(int16_t)be16(...)`) so their peaks track correctly.
 
 To show a new CAN value:
 1. Add an entry to `enum SignalId`
