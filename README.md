@@ -120,6 +120,11 @@ The TWAI controller accepts all IDs. Filtering is done in software in `receive_c
 | 0x661 | Cruise_Enable (B0 bits 7-6), Cruise_State_On (B0 bit 5), Cruise_Speed_Display (B1 bits 3-0 + B2) | enum, flag, ×0.1 km/h |
 | 0x670 | Fuel_Composition (B5) | ×1 % |
 | 0x6A8 | Exhaust bypass (B5) | non-zero = active |
+| 0x6F1 | Aston CAN BCM BodyLightingStatus: Headlamp_Dip_On (B0 bit 1) | 1 = headlights on: dims the backlight |
+
+### Backlight dimming
+
+The backlight runs at `BACKLIGHT_DAY_PCT` (30 %) and drops to `BACKLIGHT_NIGHT_PCT` (10 %) while 0x6F1 reports the dipped headlamps on. 0x6F1 comes from the Aston CAN BCM (`wiper_stalk.dbc` in that project, Intel bit order) every 100 ms. If it stops arriving for 1 s (`LIGHTING_TIMEOUT_MS`), the gauge goes back to day brightness.
 
 ## Odometer and Trip Meters
 

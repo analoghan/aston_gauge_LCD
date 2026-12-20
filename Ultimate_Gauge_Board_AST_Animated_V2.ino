@@ -39,6 +39,14 @@ unsigned long main_screen_loaded_time = 0; // 0 = still on boot screen
 #define ICON_STARTUP_SHOW_MS 2000  // Show all icons for 2s after the main screen loads
 #define ICON_TIMEOUT_MS 500  // Hide icons after 500ms of no CAN data
 
+// Headlight dimming (from the Aston CAN BCM, 0x6F1 BodyLightingStatus)
+// Headlamp_Dip_On (B0 bit 1) = dipped headlamps powered. The BCM sends 0x6F1 every 100 ms and on change.
+#define BACKLIGHT_DAY_PCT      30   // Normal brightness (set_backlight() 0-100 scale)
+#define BACKLIGHT_NIGHT_PCT    10    // Brightness while the headlights are on
+#define LIGHTING_TIMEOUT_MS    1000 // No 0x6F1 for this long = back to day brightness
+volatile bool headlights_on = false;
+volatile unsigned long last_lighting_time = 0;
+
 // ECU Warning state (from 0x64C)
 volatile uint8_t ecu_warning_flags = 0; // Bitmask of active warnings
 volatile unsigned long last_warning_time = 0;
@@ -774,6 +782,14 @@ void receive_can_task(void *arg) {
           break;
         }
 
+        case 0x6F1:
+          // Aston CAN BCM BodyLightingStatus: Headlamp_Dip_On = B0 bit 1
+          if (message.data_length_code >= 1) {
+            headlights_on = (message.data[0] >> 1) & 0x01;
+            last_lighting_time = now_msg;
+          }
+          break;
+
         case 0x6A8: {
           if (message.data[5]) {
             last_exhaust_bypass_time = now_msg;
@@ -1011,7 +1027,7 @@ void setup(void) {
   drivers_init();
   Serial.println("3: Drivers init");
   
-  set_backlight(10);  // 10% duty: same brightness the old set_backlight(40) gave before the scaling fix
+  set_backlight(BACKLIGHT_DAY_PCT);  // Dimmed later by update_backlight() if the headlights are on
   Serial.println("4: Backlight set");
   
   screens_init();
@@ -1088,6 +1104,21 @@ void update_ecu_warnings() {
   
   last_flags = flags;
   last_warning_active = warning_active;
+}
+
+// Dim the backlight while the headlights are on (0x6F1 Headlamp_Dip_On).
+// Falls back to day brightness if the BCM goes quiet, so a lost message can't leave the gauge dim.
+void update_backlight() {
+  static int8_t last_night = -1; // -1 = not set yet (setup() already set day brightness)
+
+  unsigned long seen = last_lighting_time;
+  bool night = headlights_on && seen != 0 && (millis() - seen < LIGHTING_TIMEOUT_MS);
+  if (last_night == (int8_t)night) return;
+
+  set_backlight(night ? BACKLIGHT_NIGHT_PCT : BACKLIGHT_DAY_PCT);
+  if (last_night != -1) Serial.printf("Headlights %s, backlight %d%%\n", night ? "on" : "off",
+                                      night ? BACKLIGHT_NIGHT_PCT : BACKLIGHT_DAY_PCT);
+  last_night = night;
 }
 
 // Show/hide an object only when its visibility changes (last: -1 = unknown, 0 = hidden, 1 = shown)
@@ -1233,6 +1264,9 @@ void loop(void) {
   
   // Update ECU warning display
   update_ecu_warnings();
+
+  // Dim the backlight with the headlights
+  update_backlight();
   
   // Update data values
   update_display_from_can_data();
