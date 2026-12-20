@@ -8,6 +8,11 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
+// Firmware version. The tag lets an updater check that an image is gauge firmware and read its version
+// (AstoCAN Config app, over CAN: CanConf.h).
+#define FW_VERSION_STR "1.0.0"
+extern "C" __attribute__((used)) const char FW_TAG[] = "ASTONGAUGE-FW:AstonGauge:" FW_VERSION_STR ":";
+
 // ============================================================================
 // GLOBAL VARIABLES AND CONFIGURATION
 // ============================================================================
@@ -19,6 +24,7 @@ Preferences preferences;
 volatile bool can_initiated = false;
 volatile unsigned long last_can_message_time = 0;
 volatile unsigned long last_loop_time = 0;
+volatile uint32_t can_rx_total = 0, can_overflows = 0, can_bus_errors = 0;   // Since boot, for "status"
 #define CAN_TIMEOUT_MS 5000
 #define LOOP_TIMEOUT_MS 1000
 #define CAN_INIT_RETRY_MS 5000
@@ -41,11 +47,12 @@ unsigned long main_screen_loaded_time = 0; // 0 = still on boot screen
 
 // Headlight dimming (from the Aston CAN BCM, 0x6F1 BodyLightingStatus)
 // Headlamp_Dip_On (B0 bit 1) = dipped headlamps powered. The BCM sends 0x6F1 every 100 ms and on change.
-#define BACKLIGHT_DAY_PCT      30   // Normal brightness (set_backlight() 0-100 scale)
-#define BACKLIGHT_NIGHT_PCT    10    // Brightness while the headlights are on
+// Day and night brightness are settings (cfg.bl_day / cfg.bl_night, below).
 #define LIGHTING_TIMEOUT_MS    1000 // No 0x6F1 for this long = back to day brightness
 volatile bool headlights_on = false;
 volatile unsigned long last_lighting_time = 0;
+volatile uint8_t backlight_pct = 0;   // What set_backlight() was last given (for "status")
+volatile bool backlight_dirty = false; // A brightness setting changed: apply it even if day/night didn't
 
 // ECU Warning state (from 0x64C)
 volatile uint8_t ecu_warning_flags = 0; // Bitmask of active warnings
@@ -118,6 +125,57 @@ uint8_t knock_worst_cyl = 0;  // Cylinder (1-based) with the most retard now; 0 
 uint8_t knock_peak_cyl = 0;   // Cylinder that set the peak shown in peak recall; 0 = none
 
 // ============================================================================
+// SETTINGS (backlight and color thresholds)
+// ============================================================================
+// Changed with the console's "set" command, over USB or CAN (AstoCAN Config app), and kept in NVS
+// namespace "gcfg". Written by whichever task runs the command, read by the main loop: single floats, so
+// no lock is needed; cfg_changed tells the main loop to redraw colors and the backlight.
+typedef struct {
+  float bl_day, bl_night;                 // Backlight % (1-100)
+  float ect_cold, ect_hot;                // Coolant °F: blue below cold, red at or above hot
+  float oil_psi_low;                      // Oil pressure: red below (while above 0)
+  float afr_low, afr_high;                // AFR: green inside, red outside
+  float fuel_psi_low;                     // Low-side fuel pressure: red below (while above 0)
+  float inj_duty_high;                    // Injector duty %: red at or above
+  float oil_cold, oil_hot;                // Oil temp °F: blue below cold, red at or above hot
+  float iat_hot;                          // Intake air °F: red at or above
+  float trans_hot;                        // Gearbox °F: red at or above
+  float fuel_temp_hot;                    // Fuel temp °F: red at or above
+  float knock_red;                        // Knock retard °: red at or above
+} GaugeConfig;
+
+GaugeConfig cfg;
+volatile bool cfg_changed = false;
+
+typedef struct {
+  const char *key;      // NVS key and setting name (max 15 chars)
+  float      *value;
+  float       def, lo, hi;
+  uint8_t     decimals;
+  const char *unit;
+  const char *what;
+} CfgItem;
+
+static const CfgItem CFG_ITEMS[] = {
+  { "bl_day",        &cfg.bl_day,        30,  1,   100, 0, "%",   "Backlight by day" },
+  { "bl_night",      &cfg.bl_night,      10,  1,   100, 0, "%",   "Backlight with the headlights on" },
+  { "ect_cold",      &cfg.ect_cold,      100, 0,   300, 0, "°F",  "Coolant: blue below" },
+  { "ect_hot",       &cfg.ect_hot,       210, 0,   300, 0, "°F",  "Coolant: red at or above" },
+  { "oil_psi_low",   &cfg.oil_psi_low,   20,  0,   150, 0, "PSI", "Oil pressure: red below" },
+  { "afr_low",       &cfg.afr_low,       12,  5,   25,  1, "",    "AFR: red below" },
+  { "afr_high",      &cfg.afr_high,      16,  5,   25,  1, "",    "AFR: red above" },
+  { "fuel_psi_low",  &cfg.fuel_psi_low,  40,  0,   150, 0, "PSI", "Fuel pressure: red below" },
+  { "inj_duty_high", &cfg.inj_duty_high, 85,  0,   100, 0, "%",   "Injector duty: red at or above" },
+  { "oil_cold",      &cfg.oil_cold,      150, 0,   350, 0, "°F",  "Oil temp: blue below" },
+  { "oil_hot",       &cfg.oil_hot,       260, 0,   350, 0, "°F",  "Oil temp: red at or above" },
+  { "iat_hot",       &cfg.iat_hot,       140, 0,   300, 0, "°F",  "Intake air: red at or above" },
+  { "trans_hot",     &cfg.trans_hot,     250, 0,   350, 0, "°F",  "Gearbox temp: red at or above" },
+  { "fuel_temp_hot", &cfg.fuel_temp_hot, 140, 0,   300, 0, "°F",  "Fuel temp: red at or above" },
+  { "knock_red",     &cfg.knock_red,     1.0, 0.1, 20,  1, "°",   "Knock retard: red at or above" },
+};
+const uint8_t NUM_CFG_ITEMS = sizeof(CFG_ITEMS) / sizeof(CFG_ITEMS[0]);
+
+// ============================================================================
 // SCREEN DEFINITIONS
 // ============================================================================
 
@@ -156,16 +214,16 @@ bool cruise_available = false;
 // the first function in the sketch, which must come after these type definitions.
 static lv_color_t (*const afr_color)(float) = [](float v) {
   if (v <= 0) return COLOR_WHITE;
-  return (v < 12 || v > 16) ? COLOR_RED : COLOR_GREEN;
+  return (v < cfg.afr_low || v > cfg.afr_high) ? COLOR_RED : COLOR_GREEN;
 };
 
 // Screen order here is the cycle order, and the index is the saved screen mode
 static const ScreenDef SCREENS[] = {
   { // 0: Coolant temp / oil pressure
     { "ECT °F",      SIG_COOLANT_TEMP, [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
-      [](float v) { return (v < 100) ? COLOR_BLUE : (v >= 210) ? COLOR_RED : COLOR_WHITE; } },
+      [](float v) { return (v < cfg.ect_cold) ? COLOR_BLUE : (v >= cfg.ect_hot) ? COLOR_RED : COLOR_WHITE; } },
     { "Oil PSI",     SIG_OIL_PRESS,    [](float r) { return r * 0.1f / 6.895f; }, 0,
-      [](float v) { return (v > 0 && v < 20) ? COLOR_RED : COLOR_WHITE; } },
+      [](float v) { return (v > 0 && v < cfg.oil_psi_low) ? COLOR_RED : COLOR_WHITE; } },
   },
   { // 1: AFR (Lambda × 14.7), green 12-16, red otherwise
     { "AFR B1",      SIG_LAMBDA_B1,    [](float r) { return r * 0.01f * 14.7f; }, 1, afr_color },
@@ -177,9 +235,9 @@ static const ScreenDef SCREENS[] = {
   },
   { // 3: Fuel pressure / injector duty
     { "LS Fuel PSI", SIG_FUEL_PRESS,   [](float r) { return r * 0.1f / 6.895f; }, 0,
-      [](float v) { return (v > 0 && v < 40) ? COLOR_RED : COLOR_WHITE; } },  // Low while running
+      [](float v) { return (v > 0 && v < cfg.fuel_psi_low) ? COLOR_RED : COLOR_WHITE; } },  // Low while running
     { "Inj Duty %",  SIG_INJ_DUTY,     [](float r) { return r; }, 0,
-      [](float v) { return (v >= 85) ? COLOR_RED : COLOR_WHITE; } },
+      [](float v) { return (v >= cfg.inj_duty_high) ? COLOR_RED : COLOR_WHITE; } },
   },
   { // 4: Ethanol / battery
     { "Ethanol %",   SIG_ETHANOL,      [](float r) { return r; }, 0, NULL },
@@ -187,20 +245,20 @@ static const ScreenDef SCREENS[] = {
   },
   { // 5: Oil temp / intake air temp
     { "Oil °F",      SIG_OIL_TEMP,     [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
-      [](float v) { return (v < 150) ? COLOR_BLUE : (v >= 260) ? COLOR_RED : COLOR_WHITE; } },
+      [](float v) { return (v < cfg.oil_cold) ? COLOR_BLUE : (v >= cfg.oil_hot) ? COLOR_RED : COLOR_WHITE; } },
     { "IAT °F",      SIG_IAT,          [](float r) { return r * 0.1f * 9.0f / 5.0f + 32.0f; }, 0,
-      [](float v) { return (v >= 140) ? COLOR_RED : COLOR_WHITE; } },
+      [](float v) { return (v >= cfg.iat_hot) ? COLOR_RED : COLOR_WHITE; } },
   },
   { // 6: Gearbox temp / fuel temp
     { "Trans °F",    SIG_GEARBOX_TEMP, [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
-      [](float v) { return (v >= 250) ? COLOR_RED : COLOR_WHITE; } },
+      [](float v) { return (v >= cfg.trans_hot) ? COLOR_RED : COLOR_WHITE; } },
     { "Fuel °F",     SIG_FUEL_TEMP,    [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
-      [](float v) { return (v >= 140) ? COLOR_RED : COLOR_WHITE; } },
+      [](float v) { return (v >= cfg.fuel_temp_hot) ? COLOR_RED : COLOR_WHITE; } },
   },
   { // 7: Ignition timing / knock retard (worst cylinder, named in the title)
     { "Timing °",    SIG_IGN_TIMING,   [](float r) { return r * 0.1f; }, 1, NULL },
     { "Knock",       SIG_KNOCK_RETARD, [](float r) { return r * 0.1f; }, 1,
-      [](float v) { return (v >= 1.0f) ? COLOR_RED : COLOR_WHITE; }, NULL,
+      [](float v) { return (v >= cfg.knock_red) ? COLOR_RED : COLOR_WHITE; }, NULL,
       [](char *buf, size_t len, bool recall) {
         uint8_t cyl = recall ? knock_peak_cyl : knock_worst_cyl;
         if (cyl) snprintf(buf, len, "Knock Cyl %u", (unsigned)cyl);
@@ -259,6 +317,26 @@ TaskHandle_t save_task_handle = NULL; // Notify this task to request an immediat
 uint8_t last_screen_mode = 0;
 volatile uint8_t current_screen_mode = 0; // Index into SCREENS currently shown (read by the CAN task)
 uint8_t current_trip_display = 1; // 1 or 2, always starts at 1
+
+#include "CanConf.h"  // Configuration and firmware updates over CAN (needs FW_VERSION_STR above)
+
+// New firmware starts unconfirmed: it confirms itself after 10 s of running, or, after an update over CAN,
+// when the app confirms it (CanConf.h). A crash or a restart before that and the bootloader goes back to the
+// previous firmware. (Needs a partition scheme with two app slots, e.g. "8M with spiffs (3MB APP/1.5MB SPIFFS)".)
+// Defined here, after the types: the Arduino IDE puts its generated prototypes above the first function.
+extern "C" bool verifyRollbackLater() { return true; }
+
+// Settings from NVS (defaults for any not saved). Before the tasks start.
+void load_config() {
+  Preferences p;
+  p.begin("gcfg", true);
+  for (uint8_t i = 0; i < NUM_CFG_ITEMS; i++) {
+    const CfgItem &c = CFG_ITEMS[i];
+    float v = p.getFloat(c.key, c.def);
+    *c.value = (v >= c.lo && v <= c.hi) ? v : c.def;
+  }
+  p.end();
+}
 
 // ============================================================================
 // ODOMETER TRACKING
@@ -590,11 +668,13 @@ void receive_can_task(void *arg) {
     if (alerts & TWAI_ALERT_BUS_ERROR) {
       // Individual bus errors are handled by the controller; just count them
       bus_error_count++;
+      can_bus_errors++;
     }
 
     if (alerts & TWAI_ALERT_RX_QUEUE_FULL) {
       // Frames were dropped by the driver; the queued ones are still good, so keep reading
       overflow_count++;
+      can_overflows++;
     }
 
     // Blocks up to 10ms when the queue is empty, which also yields to other core 0 tasks
@@ -603,6 +683,8 @@ void receive_can_task(void *arg) {
     
     if (err == ESP_OK) {
       msg_count++;
+      can_rx_total++;
+      if (cc_from_rx(message)) continue;  // AstoCAN configuration frame (29-bit, prefix 0x1FFA): CanConf task
       unsigned long now_msg = millis(); // Capture time once, outside any critical section
       last_can_message_time = now_msg;
       
@@ -894,7 +976,8 @@ void update_display_from_can_data(void) {
 
   // update_screen_labels() resets the labels on a mode change, so the cache is stale
   // and both gauges must be redrawn even if no new data has arrived
-  bool mode_changed = (mode != last_mode);
+  bool mode_changed = (mode != last_mode) || cfg_changed;  // A threshold change recolors like a new screen
+  cfg_changed = false;
   if (mode_changed) {
     left_cache.valid = false;
     right_cache.valid = false;
@@ -1022,12 +1105,15 @@ void setup(void) {
 
   // Load persistent data from NVS
   load_persistent_data();
+  load_config();
+  cc_load();  // Before the CAN tasks: the receive task hands it frames
   Serial.println("2: NVS loaded");
   
   drivers_init();
   Serial.println("3: Drivers init");
   
-  set_backlight(BACKLIGHT_DAY_PCT);  // Dimmed later by update_backlight() if the headlights are on
+  set_backlight((uint8_t)cfg.bl_day);  // Dimmed later by update_backlight() if the headlights are on
+  backlight_pct = (uint8_t)cfg.bl_day;
   Serial.println("4: Backlight set");
   
   screens_init();
@@ -1043,6 +1129,7 @@ void setup(void) {
   xTaskCreatePinnedToCore(health_monitor_task, "Monitor", 4096, NULL, 1, NULL, 0);
   xTaskCreatePinnedToCore(periodic_save_task, "Save_NVS", 4096, NULL, 1, &save_task_handle, 0);
   xTaskCreatePinnedToCore(odometer_update_task, "Odometer", 4096, NULL, 1, NULL, 0);
+  xTaskCreatePinnedToCore(cc_task, "CanConf", 8192, NULL, 1, NULL, 0);  // Configuration and updates over CAN
   
   // Screen mode and odometer are refreshed again in on_main_screen_loaded() after the boot screen
 
@@ -1113,11 +1200,13 @@ void update_backlight() {
 
   unsigned long seen = last_lighting_time;
   bool night = headlights_on && seen != 0 && (millis() - seen < LIGHTING_TIMEOUT_MS);
-  if (last_night == (int8_t)night) return;
+  if (last_night == (int8_t)night && !backlight_dirty) return;
+  backlight_dirty = false;
 
-  set_backlight(night ? BACKLIGHT_NIGHT_PCT : BACKLIGHT_DAY_PCT);
-  if (last_night != -1) Serial.printf("Headlights %s, backlight %d%%\n", night ? "on" : "off",
-                                      night ? BACKLIGHT_NIGHT_PCT : BACKLIGHT_DAY_PCT);
+  uint8_t pct = (uint8_t)(night ? cfg.bl_night : cfg.bl_day);
+  set_backlight(pct);
+  backlight_pct = pct;
+  if (last_night != -1 && last_night != (int8_t)night) Serial.printf("Headlights %s, backlight %d%%\n", night ? "on" : "off", pct);
   last_night = night;
 }
 
@@ -1267,6 +1356,12 @@ void loop(void) {
 
   // Dim the backlight with the headlights
   update_backlight();
+
+  // "Updating firmware" over everything while an update arrives over CAN
+  update_ota_overlay();
+
+  // USB console: the same commands as over CAN
+  serial_console();
   
   // Update data values
   update_display_from_can_data();
@@ -1275,4 +1370,211 @@ void loop(void) {
 
   // Small delay to prevent CPU hogging, but don't block LVGL timing
   vTaskDelay(pdMS_TO_TICKS(1));
+}
+
+// ============================================================================
+// FIRMWARE UPDATE OVERLAY
+// ============================================================================
+
+// Shown on the top layer while an update arrives over CAN (CanConf.h sets cc_ota_*), and while the gauge
+// restarts into it. Main loop only (LVGL).
+void update_ota_overlay() {
+  static lv_obj_t *box = NULL, *label = NULL;
+  static int16_t shown = -1;  // -1 hidden, 0-100 percent, 101 restarting
+
+  int16_t want = cc_ota_restarting ? 101 : cc_ota_active ? cc_ota_pct : -1;
+  if (want == shown) return;
+  if (!box) {
+    box = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(box, 620, 120);
+    lv_obj_center(box);
+    lv_obj_set_style_bg_color(box, COLOR_BLACK, 0);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(box, COLOR_WHITE, 0);
+    lv_obj_set_style_border_width(box, 2, 0);
+    lv_obj_set_style_radius(box, 12, 0);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    label = lv_label_create(box);
+    lv_obj_set_style_text_color(label, COLOR_WHITE, 0);
+    lv_obj_set_style_text_font(label, &aston_28, 0);
+    lv_obj_center(label);
+  }
+  if (want < 0) {
+    lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN);
+  } else {
+    char text[40];
+    if (want > 100) snprintf(text, sizeof(text), "Restarting...");
+    else snprintf(text, sizeof(text), "Updating firmware  %d%%", want);
+    lv_label_set_text(label, text);
+    lv_obj_center(label);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_HIDDEN);
+  }
+  shown = want;
+}
+
+// ============================================================================
+// CONSOLE (USB serial and CAN)
+// ============================================================================
+
+// Commands, one per line. Over CAN the AstoCAN Config app sends the same lines (CanConf.h: run_command()).
+//   help | version | status [json] | config [json] | set [<setting> <value>] | reset <setting>|all
+//   canconf [...] | restart
+
+static void print_value(Print &out, float v, uint8_t decimals) {
+  if (decimals) out.printf("%.*f", decimals, v); else out.printf("%d", (int)lroundf(v));
+}
+
+// Every gauge value (scaled as on screen), plus odometer, trips, screen and backlight.
+static void print_status(Print &out, bool json) {
+  int32_t raw[SIG_COUNT];
+  bool valid[SIG_COUNT];
+  xSemaphoreTake(display_data_mutex, portMAX_DELAY);
+  for (int i = 0; i < SIG_COUNT; i++) { raw[i] = signals[i].raw; valid[i] = signals[i].valid; }
+  xSemaphoreGive(display_data_mutex);
+  portENTER_CRITICAL(&odometer_mux);
+  uint32_t odo = odometer_miles, t1 = trip_miles, t2 = trip2_miles;
+  portEXIT_CRITICAL(&odometer_mux);
+  unsigned long seen = last_lighting_time;
+  bool night = headlights_on && seen != 0 && (millis() - seen < LIGHTING_TIMEOUT_MS);
+
+  if (json) {
+    out.printf("{\"fw\":\"%s\",\"up\":%lu,\"screen\":%u,\"odometer\":%.2f,\"trip1\":%.2f,\"trip2\":%.2f,"
+               "\"headlights\":%s,\"backlight\":%u,\"can\":{\"on\":%s,\"rx\":%lu,\"overflows\":%lu,\"busErrors\":%lu},\"values\":[",
+               FW_VERSION_STR, millis() / 1000, (unsigned)current_screen_mode, odo / 100.0, t1 / 100.0, t2 / 100.0,
+               night ? "true" : "false", (unsigned)backlight_pct, can_initiated ? "true" : "false",
+               (unsigned long)can_rx_total, (unsigned long)can_overflows, (unsigned long)can_bus_errors);
+    bool first = true;
+    for (uint8_t m = 0; m < NUM_SCREENS; m++) {
+      const GaugeDef *g[2] = { &SCREENS[m].left, &SCREENS[m].right };
+      for (int k = 0; k < 2; k++) {
+        out.printf("%s{\"title\":\"%s\",\"screen\":%u,\"value\":", first ? "" : ",", g[k]->title, m);
+        if (valid[g[k]->signal]) print_value(out, g[k]->scale(raw[g[k]->signal]), g[k]->decimals); else out.print("null");
+        out.print("}");
+        first = false;
+      }
+    }
+    out.println("]}");
+    return;
+  }
+  out.printf("Aston Gauge %s, up %lu s, screen %u\n", FW_VERSION_STR, millis() / 1000, (unsigned)current_screen_mode);
+  out.printf("Odometer %.2f mi, trip 1 %.2f, trip 2 %.2f\n", odo / 100.0, t1 / 100.0, t2 / 100.0);
+  out.printf("Backlight %u %% (%s)\n", (unsigned)backlight_pct, night ? "headlights on" : "day");
+  out.printf("CAN %s: %lu frames, %lu overflows, %lu bus errors\n", can_initiated ? "on" : "starting",
+             (unsigned long)can_rx_total, (unsigned long)can_overflows, (unsigned long)can_bus_errors);
+  for (uint8_t m = 0; m < NUM_SCREENS; m++) {
+    const GaugeDef *g[2] = { &SCREENS[m].left, &SCREENS[m].right };
+    for (int k = 0; k < 2; k++) {
+      out.printf("  %u %-12s ", m, g[k]->title);
+      if (valid[g[k]->signal]) print_value(out, g[k]->scale(raw[g[k]->signal]), g[k]->decimals); else out.print("--");
+      out.println();
+    }
+  }
+}
+
+static void print_config(Print &out, bool json) {
+  if (json) {
+    out.print("{\"fw\":\"" FW_VERSION_STR "\",\"settings\":[");
+    for (uint8_t i = 0; i < NUM_CFG_ITEMS; i++) {
+      const CfgItem &c = CFG_ITEMS[i];
+      out.printf("%s{\"key\":\"%s\",\"value\":", i ? "," : "", c.key);
+      print_value(out, *c.value, c.decimals);
+      out.printf(",\"default\":");
+      print_value(out, c.def, c.decimals);
+      out.printf(",\"min\":%g,\"max\":%g,\"decimals\":%u,\"unit\":\"%s\",\"label\":\"%s\"}", c.lo, c.hi, c.decimals, c.unit, c.what);
+    }
+    out.println("]}");
+    return;
+  }
+  for (uint8_t i = 0; i < NUM_CFG_ITEMS; i++) {
+    const CfgItem &c = CFG_ITEMS[i];
+    out.printf("  %-14s ", c.key);
+    print_value(out, *c.value, c.decimals);
+    out.printf(" %s  (%s; default ", c.unit, c.what);
+    print_value(out, c.def, c.decimals);
+    out.println(")");
+  }
+}
+
+static const CfgItem *find_cfg(const char *key) {
+  for (uint8_t i = 0; i < NUM_CFG_ITEMS; i++) if (!strcmp(CFG_ITEMS[i].key, key)) return &CFG_ITEMS[i];
+  return NULL;
+}
+
+static bool save_cfg(const CfgItem &c, float v) {
+  Preferences p;
+  if (!p.begin("gcfg", false)) return false;
+  bool ok = p.putFloat(c.key, v) == sizeof(float);
+  p.end();
+  if (ok) {
+    *c.value = v;
+    cfg_changed = true;
+    backlight_dirty = true;
+  }
+  return ok;
+}
+
+void command(char *line, Print &out) {
+  char *save = NULL;
+  char *cmd = strtok_r(line, " \t", &save);
+  if (!cmd) return;
+  char *a = strtok_r(NULL, " \t", &save);
+  char *rest = strtok_r(NULL, "", &save);
+  if (rest) while (*rest == ' ' || *rest == '\t') rest++;
+
+  if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) {
+    out.println("Aston Gauge " FW_VERSION_STR " commands:\n"
+                "  status [json]            live values, odometer, trips, backlight, CAN counters\n"
+                "  config [json]            settings (backlight, color thresholds)\n"
+                "  set <setting> <value>    change a setting (kept in flash); 'set' alone lists them\n"
+                "  reset <setting>|all      back to the default\n"
+                "  version | canconf [...] | restart");
+  } else if (!strcmp(cmd, "version")) {
+    out.println("Aston Gauge " FW_VERSION_STR);
+  } else if (!strcmp(cmd, "status")) {
+    print_status(out, a && !strcmp(a, "json"));
+  } else if (!strcmp(cmd, "config") || (!strcmp(cmd, "set") && !a)) {
+    print_config(out, a && !strcmp(a, "json"));
+  } else if (!strcmp(cmd, "set")) {
+    const CfgItem *c = find_cfg(a);
+    if (!c) { out.printf("no setting '%s' ('set' lists them)\n", a); return; }
+    if (!rest || !*rest) { out.printf("set %s <%g..%g>\n", c->key, c->lo, c->hi); return; }
+    char *end = NULL;
+    float v = strtof(rest, &end);
+    if (end == rest || v < c->lo || v > c->hi) { out.printf("%s must be %g to %g\n", c->key, c->lo, c->hi); return; }
+    if (!save_cfg(*c, v)) { out.println("flash write failed"); return; }
+    out.printf("%s = ", c->key); print_value(out, v, c->decimals); out.printf(" %s\n", c->unit);
+  } else if (!strcmp(cmd, "reset")) {
+    if (!a) { out.println("reset <setting>|all"); return; }
+    bool all = !strcmp(a, "all");
+    const CfgItem *one = all ? NULL : find_cfg(a);
+    if (!all && !one) { out.printf("no setting '%s'\n", a); return; }
+    for (uint8_t i = 0; i < NUM_CFG_ITEMS; i++) {
+      const CfgItem &c = CFG_ITEMS[i];
+      if ((all || &c == one) && !save_cfg(c, c.def)) { out.println("flash write failed"); return; }
+    }
+    out.println(all ? "all settings back to their defaults" : "back to its default");
+  } else if (!strcmp(cmd, "canconf")) {
+    cmd_canconf(a, rest, out);
+  } else if (!strcmp(cmd, "restart")) {
+    out.println("restarting");
+    request_save();
+    delay(300);
+    ESP.restart();
+  } else {
+    out.printf("unknown command '%s' (help lists them)\n", cmd);
+  }
+}
+
+// USB serial: collect a line, run it.
+void serial_console() {
+  static char line[160];
+  static uint8_t len = 0;
+  while (Serial.available()) {
+    char ch = Serial.read();
+    if (ch == '\r' || ch == '\n') {
+      if (len) { line[len] = 0; run_command(line, Serial); len = 0; }
+    } else if (len < sizeof(line) - 1) {
+      line[len++] = ch;
+    }
+  }
 }

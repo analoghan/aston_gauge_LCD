@@ -12,6 +12,7 @@ An automotive gauge display built on the ESP32-S3 with the LVGL graphics library
 - **Color-coded values**: thresholds per value (for example, red for low oil pressure)
 - **Missing-data indication**: values show `--` when their CAN data stops arriving
 - **CAN robustness**: driver start retries, bus-off recovery, RX queue overflow handling, and watchdog logging
+- **Updates and settings over CAN**: new firmware and settings (backlight, color thresholds) from the AstoCAN Config app on the chassis bus, without USB. A new firmware goes back to the previous one by itself unless the app confirms it
 
 ## Hardware
 
@@ -124,7 +125,42 @@ The TWAI controller accepts all IDs. Filtering is done in software in `receive_c
 
 ### Backlight dimming
 
-The backlight runs at `BACKLIGHT_DAY_PCT` (30 %) and drops to `BACKLIGHT_NIGHT_PCT` (10 %) while 0x6F1 reports the dipped headlamps on. 0x6F1 comes from the Aston CAN BCM (`wiper_stalk.dbc` in that project, Intel bit order) every 100 ms. If it stops arriving for 1 s (`LIGHTING_TIMEOUT_MS`), the gauge goes back to day brightness.
+The backlight runs at the `bl_day` setting (30 %) and drops to `bl_night` (10 %) while 0x6F1 reports the dipped headlamps on. 0x6F1 comes from the Aston CAN BCM (`wiper_stalk.dbc` in that project, Intel bit order) every 100 ms. If it stops arriving for 1 s (`LIGHTING_TIMEOUT_MS`), the gauge goes back to day brightness.
+
+## Settings
+
+Changed from the AstoCAN Config app's gauge page, or with `set` on the console; kept in NVS (namespace `gcfg`) and applied at once. Values are in the units shown on the gauge.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `bl_day`, `bl_night` | 30, 10 % | Backlight by day, and with the dipped headlamps on |
+| `ect_cold`, `ect_hot` | 100, 210 °F | Coolant: blue below, red at or above |
+| `oil_psi_low` | 20 PSI | Oil pressure: red below (while above 0) |
+| `afr_low`, `afr_high` | 12.0, 16.0 | AFR: red outside, green inside |
+| `fuel_psi_low` | 40 PSI | Low-side fuel pressure: red below (while above 0) |
+| `inj_duty_high` | 85 % | Injector duty: red at or above |
+| `oil_cold`, `oil_hot` | 150, 260 °F | Oil temp: blue below, red at or above |
+| `iat_hot` | 140 °F | Intake air: red at or above |
+| `trans_hot` | 250 °F | Gearbox temp: red at or above |
+| `fuel_temp_hot` | 140 °F | Fuel temp: red at or above |
+| `knock_red` | 1.0 ° | Knock retard: red at or above |
+
+## Console (USB serial, 115200, and over CAN)
+
+| Command | |
+|---|---|
+| `status [json]` | Every gauge value as shown, odometer, trips, backlight, CAN counters |
+| `config [json]` | The settings, with defaults and limits |
+| `set <setting> <value>` | Change a setting; `set` alone lists them |
+| `reset <setting>` / `reset all` | Back to the default |
+| `canconf [on\|off\|prefix <n>\|node <n>\|node auto]` | Configuration over CAN: on by default, prefix 0x1FFA, node from the MAC address |
+| `version`, `restart`, `help` | |
+
+## Firmware updates over CAN
+
+The gauge answers the AstoCAN Config app (`github.com/analoghan/AstoCAN-Config`) on the chassis bus as device type 3, "Aston Gauge" (`CanConf.h`, same protocol and update steps as the Aston CAN BCM and the CANisolator). In the app, **Update firmware…** on the gauge's card sends a new image: it is written to the other app slot while the gauge keeps running (the screen shows "Updating firmware" with the progress), checked (SHA-256 and the `ASTONGAUGE-FW:AstonGauge:<version>:` tag), and the gauge restarts into it. The app then confirms it. Without that confirm within 2 minutes, or after a crash, the gauge restarts into its previous firmware. Odometer and trips are saved before the restart. Do it parked.
+
+**Once, by USB:** updates over CAN need two app slots. Select **Tools → Partition Scheme → "8M with spiffs (3MB APP/1.5MB SPIFFS)"** (Flash Size 8MB) and upload once by USB. The settings area (NVS) is at the same place as in "Huge APP", so the odometer, trips and settings stay (keep "Erase All Flash Before Sketch Upload" disabled). From then on, **Sketch → Export Compiled Binary** makes the file to send: `build/esp32.esp32.esp32s3/Ultimate_Gauge_Board_AST_Animated_V2.ino.bin`. Bump `FW_VERSION_STR` for each release.
 
 ## Odometer and Trip Meters
 
@@ -143,6 +179,7 @@ The backlight runs at `BACKLIGHT_DAY_PCT` (30 %) and drops to `BACKLIGHT_NIGHT_P
 | `Odometer` | 0 | Integrates distance from speed |
 | `Save_NVS` | 0 | Writes the odometer, trips, and screen to flash |
 | `Watchdog` | 0 | Logs a frozen main loop or missing CAN traffic |
+| `CanConf` | 0 | Configuration and firmware updates over CAN (`CanConf.h`): gets its frames from `RX_CAN`, sends its own |
 
 All LVGL calls happen in the main loop. Other tasks hand off work through flags or shared state: `signals[]` is protected by `display_data_mutex`, and the odometer counters by `odometer_mux`.
 
@@ -150,7 +187,7 @@ All LVGL calls happen in the main loop. Other tasks hand off work through flags 
 
 ### Requirements
 - Arduino IDE (or `arduino-cli`) with the ESP32 Arduino core (built against 4.0.0-alpha1)
-- Board: ESP32S3 Dev Module, PSRAM: OPI PSRAM
+- Board: ESP32S3 Dev Module, PSRAM: OPI PSRAM, Flash Size: 8MB, Partition Scheme: 8M with spiffs (3MB APP/1.5MB SPIFFS)
 - LVGL 9.x (built against 9.6.0)
 - `lv_conf.h` in your Arduino `libraries/` folder with:
   - `LV_COLOR_DEPTH 16`
@@ -169,6 +206,7 @@ All LVGL calls happen in the main loop. Other tasks hand off work through flags 
 ├── Ultimate_Gauge_Board_AST_Animated_V2.ino  # App: CAN decoding, screen table, odometer, tasks
 ├── Screens.cpp/h                              # LVGL screen layout, styles, boot animation
 ├── CANBus_Driver.cpp/h                        # TWAI (CAN) setup
+├── CanConf.h                                  # Configuration and firmware updates over CAN (AstoCAN protocol)
 ├── Display_ST7701.cpp/h                       # ST7701 panel init and backlight
 ├── LVGL_Driver.cpp/h                          # LVGL display, draw buffers, flush
 ├── I2C_Driver.cpp/h                           # I2C helpers
