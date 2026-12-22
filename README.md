@@ -162,6 +162,25 @@ The gauge answers the AstoCAN Config app (`github.com/analoghan/AstoCAN-Config`)
 
 **Once, by USB:** updates over CAN need two app slots. Select **Tools → Partition Scheme → "8M with spiffs (3MB APP/1.5MB SPIFFS)"** (Flash Size 8MB) and upload once by USB. The settings area (NVS) is at the same place as in "Huge APP", so the odometer, trips and settings stay (keep "Erase All Flash Before Sketch Upload" disabled). From then on, **Sketch → Export Compiled Binary** makes the file to send: `build/esp32.esp32.esp32s3/Ultimate_Gauge_Board_AST_Animated_V2.ino.bin`. Bump `FW_VERSION_STR` for each release.
 
+## Screen preview (sim/)
+
+`sim/` compiles this sketch, unchanged, to WebAssembly for the AstoCAN Config app's **gauge preview** (home page → *Gauge preview*, or *Preview screens* on a gauge's page): the real `setup()`, `loop()`, tasks, CAN decoding, screen table, colours, warnings, peak recall, cruise screen, odometer, fonts and images, on LVGL 9.6.1 with the same `lv_conf.h`, drawn into a 960×240 canvas. The page feeds it M1 frames made from sliders and switches (or the real gauge's live readings), presses the keypad (0x17C) and the P5–P7 buttons, plays scenarios, shows the update overlay, and runs the USB console.
+
+Only the hardware is replaced, by stand-ins in `sim/hw/`: display and backlight, TWAI, the I2C expander, NVS (kept in the page), FreeRTOS (each task is a fiber on a simulated clock, so the preview can pause and run faster) and `CanConf.h` (updates over CAN aren't simulated).
+
+**Editing without the gauge, in the app:** AstoCAN Config's *Firmware editor* (home page) opens this folder, edits it with the preview beside it (rebuilt after every save, compiler errors linked to their lines), builds the real firmware with the Arduino IDE's compiler, and keeps the image to send to the gauge over CAN later, when it's on the bus. It needs the Arduino IDE (esp32 boards and the libraries this sketch uses) and Emscripten on that computer.
+
+**Or in a browser:** run
+
+```bash
+brew install emscripten          # once
+python3 sim/build.py --watch     # Ctrl-C stops
+```
+
+It opens the preview in your browser (the AstoCAN Config app's server, run from `~/Documents/AstoCANConfig`) and rebuilds whenever you save the sketch, `Screens.cpp`, a font, an image or anything in `sim/hw` (about 2 s). The page loads each new build by itself and keeps its readings, switches and settings; if the build fails it shows the compiler's errors and keeps running the last good build. `python3 sim/build.py` alone builds once. Either way the result is copied into the app's source (`app/astocan/web/static/gaugesim/`); run its `mac/build.sh` to put it in the Mac app too. Check the real build in the Arduino IDE (or arduino-cli) before flashing: the preview doesn't compile the hardware files.
+
+`build.py` adds the function prototypes the Arduino IDE would add, so a sketch that compiles in the IDE builds here too.
+
 ## Odometer and Trip Meters
 
 - Distance is integrated once a second from the average of 10 speed samples (0.1 mph resolution). It is stored in hundredths of a mile.
@@ -215,7 +234,8 @@ All LVGL calls happen in the main loop. Other tasks hand off work through flags 
 ├── fonts/                                     # Font source (Optima Roman.ttf)
 ├── images/                                    # LVGL image assets (.h) and source images
 ├── M1 General 0x640 0x650 0x670 Ver5.dbc      # M1 CAN definitions
-└── M1_Cruise_0x661_v1 (...).dbc               # M1 cruise control CAN definitions
+├── M1_Cruise_0x661_v1 (...).dbc               # M1 cruise control CAN definitions
+└── sim/                                       # Screen preview: build.py and hardware stand-ins (hw/)
 ```
 
 ## Customization

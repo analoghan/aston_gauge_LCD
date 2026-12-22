@@ -10,7 +10,7 @@
 
 // Firmware version. The tag lets an updater check that an image is gauge firmware and read its version
 // (AstoCAN Config app, over CAN: CanConf.h).
-#define FW_VERSION_STR "1.0.0"
+#define FW_VERSION_STR "1.0.1"
 extern "C" __attribute__((used)) const char FW_TAG[] = "ASTONGAUGE-FW:AstonGauge:" FW_VERSION_STR ":";
 
 // ============================================================================
@@ -317,6 +317,10 @@ TaskHandle_t save_task_handle = NULL; // Notify this task to request an immediat
 uint8_t last_screen_mode = 0;
 volatile uint8_t current_screen_mode = 0; // Index into SCREENS currently shown (read by the CAN task)
 uint8_t current_trip_display = 1; // 1 or 2, always starts at 1
+// show_screen() put fresh titles and "0" values up: redraw both gauges on the next update, even for the screen
+// that was already selected (after the boot screen, show_screen() restores the same mode), or a signal that has
+// never arrived would keep showing "0" instead of "--". Main loop only.
+bool screen_redraw_pending = false;
 
 #include "CanConf.h"  // Configuration and firmware updates over CAN (needs FW_VERSION_STR above)
 
@@ -917,7 +921,7 @@ void update_gauge_label(lv_obj_t *label, GaugeCache &cache, const GaugeDef &gaug
     } else if (gauge.text) {
       snprintf(text, sizeof(text), "%*s", width, gauge.text(value));
     } else if (gauge.decimals == 0) {
-      snprintf(text, sizeof(text), "%4d", (int)value);
+      snprintf(text, sizeof(text), "%4d", (int)lroundf(value));  // rounded, as "status" reports it (34.99 PSI is 35)
     } else {
       snprintf(text, sizeof(text), "%5.1f", value);
     }
@@ -976,8 +980,9 @@ void update_display_from_can_data(void) {
 
   // update_screen_labels() resets the labels on a mode change, so the cache is stale
   // and both gauges must be redrawn even if no new data has arrived
-  bool mode_changed = (mode != last_mode) || cfg_changed;  // A threshold change recolors like a new screen
+  bool mode_changed = (mode != last_mode) || cfg_changed || screen_redraw_pending;  // A threshold change recolors like a new screen
   cfg_changed = false;
+  screen_redraw_pending = false;
   if (mode_changed) {
     left_cache.valid = false;
     right_cache.valid = false;
@@ -1071,6 +1076,7 @@ bool screen_available(uint8_t mode) {
 void show_screen(uint8_t mode) {
   if (!screen_available(mode)) mode = 0; // Guard against a bad or unavailable saved value
   current_screen_mode = mode;
+  screen_redraw_pending = true;
   update_screen_labels(SCREENS[mode].left.title, SCREENS[mode].right.title);
   if (SCREENS[mode].available == NULL) {
     last_screen_mode = mode;
