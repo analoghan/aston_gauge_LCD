@@ -15,6 +15,13 @@
 //       def: a built-in value's own colors (its thresholds are settings); none for a CAN signal
 //   map=<raw>:<text>,...  this text instead of the number for these raw values (up to 8, 7 characters each;
 //       more map= keys add to the list)
+//   w <key=value ...>   a warning (up to 8): a value, described as for a gauge (b= or c= ...; m= k= its unit), and
+//       above=<limit> or below=<limit> (in that unit)  t="<alert text>" (a built-in value's title if left out)
+//       ms=<how long it must last first, default 500>  go=<1: show its screen (default) | 0>
+//       alert=<1: the text over both gauges until a button press (default) | 0>
+//   i <key=value ...>   only while this is also true: another value, and above= or below=, for the warning above
+//                       (e.g. oil pressure below 15 only while the engine runs over 3000 rpm)
+//   + ...               more keys for the line above (a gauge, a warning or its i line)
 // Over CAN a command is at most 150 characters, so a long gauge line is sent as l ... then + ... lines.
 //
 // Included by the .ino after the built-in values (BUILTINS) and the signal table.
@@ -22,6 +29,7 @@
 #define LAYOUT_TEXT_MAX 3800
 #define LAYOUT_MAP_MAX 8
 #define LAYOUT_TITLE_MAX 20
+// LAYOUT_MAX_WARN (8) is in the .ino, with the signal table
 
 enum : uint8_t { COL_DEF, COL_NONE, COL_ABOVE, COL_BELOW, COL_BELOW0, COL_TEMP, COL_RANGE };
 
@@ -51,10 +59,27 @@ typedef struct {
   bool  cruise;
 } Screen;
 
+enum : uint8_t { WARN_NONE, WARN_ABOVE, WARN_BELOW };
+
+typedef struct {
+  Gauge    v;                      // The value watched (its title: the alert text)
+  uint8_t  op;                     // WARN_ABOVE: at or above lim; WARN_BELOW: below lim
+  float    lim;
+  bool     has_if;                 // Only while c (an i line) is also true
+  Gauge    c;
+  uint8_t  cop;
+  float    clim;
+  uint16_t ms;                     // Must last this long first
+  bool     go, alert;
+  uint8_t  screen;                 // The first screen showing v, or NO_SCREEN
+} Warn;
+
 typedef struct {
   uint8_t n;
   uint8_t cruise;                  // Index of the cruise screen, or NO_SCREEN
   Screen  s[LAYOUT_MAX_SCREENS];
+  uint8_t nw;
+  Warn    w[LAYOUT_MAX_WARN];
 } Layout;
 
 #define NO_SCREEN 255
@@ -77,6 +102,7 @@ Layout lay;
 static Layout lay_staged;              // A new layout for the main loop to take (display_data_mutex)
 static volatile bool lay_pending = false;
 volatile int16_t screen_goto = -1;     // "screen <n>": for the main loop
+static bool warn_reset = false;        // The layout changed: the warnings start over (main loop)
 
 // Commands only (run_command runs one at a time)
 static Layout lay_parse;
@@ -91,7 +117,7 @@ typedef struct {
   uint8_t  ext, start, len, motorola, is_signed;
   uint16_t signal;
 } CanDecode;
-static CanDecode lay_can[2 * LAYOUT_MAX_SCREENS];
+static CanDecode lay_can[2 * LAYOUT_MAX_SCREENS + 2 * LAYOUT_MAX_WARN];
 static uint8_t   lay_can_n = 0;
 
 void update_signal(int id, int32_t raw, unsigned long now);
@@ -165,16 +191,16 @@ void layout_decode(const twai_message_t &m, unsigned long now) {
 // After a layout change, holding display_data_mutex: the CAN signals to decode, and their values forgotten
 static void layout_index() {
   lay_can_n = 0;
-  for (uint8_t i = 0; i < lay.n; i++) {
-    Gauge *g[2] = { &lay.s[i].left, &lay.s[i].right };
-    for (int k = 0; k < 2; k++) {
-      if (g[k]->b) continue;
-      CanDecode &d = lay_can[lay_can_n++];
-      d.id = g[k]->id; d.ext = g[k]->ext; d.start = g[k]->start; d.len = g[k]->len;
-      d.motorola = g[k]->motorola; d.is_signed = g[k]->is_signed; d.signal = g[k]->signal;
-    }
-  }
+  auto add = [](const Gauge &g) {
+    if (g.b) return;
+    CanDecode &d = lay_can[lay_can_n++];
+    d.id = g.id; d.ext = g.ext; d.start = g.start; d.len = g.len;
+    d.motorola = g.motorola; d.is_signed = g.is_signed; d.signal = g.signal;
+  };
+  for (uint8_t i = 0; i < lay.n; i++) { add(lay.s[i].left); add(lay.s[i].right); }
+  for (uint8_t i = 0; i < lay.nw; i++) { add(lay.w[i].v); if (lay.w[i].has_if) add(lay.w[i].c); }
   for (int i = SIG_COUNT; i < SIG_TOTAL; i++) signals[i] = SignalState{};
+  warn_reset = true;
 }
 
 // Main loop: take a layout a command staged. True if it did (the caller shows a screen).
@@ -289,8 +315,28 @@ static bool gauge_key(Gauge &g, const char *k, char *v) {
   return true;
 }
 
-// The rest of a line: key=value or key="value with spaces", space separated
-static bool gauge_keys(Gauge &g, char *p) {
+// A warning's own keys (w and i lines); false with lay_err set, or *used = false for a gauge key
+static bool warn_key(Warn &w, bool cond, const char *k, const char *v, bool *used) {
+  float f; long n;
+  *used = true;
+  if (!strcmp(k, "above") || !strcmp(k, "below")) {
+    if (!num(v, &f)) return lay_fail("%s= needs a number", k);
+    (cond ? w.cop : w.op) = *k == 'a' ? WARN_ABOVE : WARN_BELOW;
+    (cond ? w.clim : w.lim) = f;
+  } else if (!cond && !strcmp(k, "ms")) {
+    if (!whole(v, 0, 60000, &n)) return lay_fail("ms= is 0 to 60000");
+    w.ms = n;
+  } else if (!cond && (!strcmp(k, "go") || !strcmp(k, "alert"))) {
+    if (!whole(v, 0, 1, &n)) return lay_fail("%s= is 0 or 1", k);
+    (*k == 'g' ? w.go : w.alert) = n;
+  } else {
+    *used = false;
+  }
+  return true;
+}
+
+// The rest of a line: key=value or key="value with spaces", space separated. w: a warning's line (cond: its i line)
+static bool gauge_keys(Gauge &g, char *p, Warn *w = NULL, bool cond = false) {
   while (*p) {
     while (*p == ' ' || *p == '\t') p++;
     if (!*p) break;
@@ -308,7 +354,9 @@ static bool gauge_keys(Gauge &g, char *p) {
       while (*p && *p != ' ' && *p != '\t') p++;
       if (*p) *p++ = 0;
     }
-    if (!gauge_key(g, k, v)) return false;
+    bool used = false;
+    if (w && !warn_key(*w, cond, k, v, &used)) return false;
+    if (!used && !gauge_key(g, k, v)) return false;
   }
   return true;
 }
@@ -320,14 +368,14 @@ static void gauge_start(Gauge &g) {
   g.color = COL_DEF;
 }
 
-static bool gauge_finish(Gauge &g, uint16_t custom_signal) {
+static bool gauge_finish(Gauge &g, uint16_t custom_signal, bool need_title = true) {
   if (!g.b && !g.can) return lay_fail("a gauge needs b= (a built-in value) or c= (a CAN signal)");
   if (g.b && g.can) return lay_fail("a gauge has b= or c=, not both");
   if (g.can) {
     if (!g.len) return lay_fail("n= (length in bits) missing");
     unsigned last = g.motorola ? (g.start / 8) * 8 + 7 - g.start % 8 + g.len : g.start + g.len;
     if (last > 64) return lay_fail("the signal runs past the 8-byte frame");
-    if (!g.own_title) return lay_fail("t= (title) missing");
+    if (!g.own_title && need_title) return lay_fail("t= (title) missing");
     if (g.color == COL_DEF) g.color = COL_NONE;
     g.signal = custom_signal;
   } else {
@@ -338,11 +386,20 @@ static bool gauge_finish(Gauge &g, uint16_t custom_signal) {
   return true;
 }
 
+// The same value (a warning's and a gauge's): the same built-in, or the same bits of the same CAN frame
+static bool gauge_same(const Gauge &a, const Gauge &b) {
+  if (a.b || b.b) return a.b == b.b;
+  return a.id == b.id && a.ext == b.ext && a.start == b.start && a.len == b.len && a.motorola == b.motorola;
+}
+
 // Parse text (changed in place) into out. False with lay_err set (and the line) on a mistake.
 static bool layout_parse(char *text, Layout &out) {
   memset(&out, 0, sizeof(Layout));
   out.cruise = NO_SCREEN;
   Gauge *g = NULL;
+  Warn *w = NULL;                  // The warning being read
+  bool in_if = false;              // ...and its i line
+  int warn_lines[LAYOUT_MAX_WARN];
   int side = -1, line_no = 0;
   int gauge_line = 0, screen_line = 0, err_line = 0;   // Where the gauge and the screen being read start
   bool sides[2] = { false, false };
@@ -355,6 +412,22 @@ static bool layout_parse(char *text, Layout &out) {
     return true;
   };
   auto finish = [&]() -> bool {
+    if (w) {
+      const uint16_t sig = SIG_COUNT + 2 * LAYOUT_MAX_SCREENS + (out.nw - 1) * 2;
+      bool ok = gauge_finish(w->v, sig, false);
+      if (ok && !w->v.own_title && w->v.can) ok = lay_fail("t= (the alert's text) missing");
+      if (ok && !w->op) ok = lay_fail("a warning needs above= or below=");
+      if (ok && !w->go && !w->alert) ok = lay_fail("go=0 and alert=0: the warning would do nothing");
+      if (ok && w->has_if) {
+        ok = gauge_finish(w->c, sig + 1, false);
+        if (ok && !w->cop) ok = lay_fail("an i line needs above= or below=");
+      }
+      if (!ok) err_line = gauge_line;
+      w = NULL;
+      in_if = false;
+      g = NULL;
+      return ok;
+    }
     if (!g) return true;
     bool ok = gauge_finish(*g, SIG_COUNT + (out.n - 1) * 2 + side);
     if (!ok) err_line = gauge_line;
@@ -391,6 +464,7 @@ static bool layout_parse(char *text, Layout &out) {
     } else if (kind == 'l' || kind == 'r') {
       ok = finish();
       if (ok && !out.n) ok = lay_fail("a gauge before the first screen (s)");
+      if (ok && out.nw && warn_lines[out.nw - 1] > screen_line) ok = lay_fail("a gauge after a warning: start a screen (s) first");
       if (ok) {
         side = kind == 'r';
         if (sides[side]) ok = lay_fail("this screen already has a %s gauge", side ? "right" : "left");
@@ -401,10 +475,32 @@ static bool layout_parse(char *text, Layout &out) {
         gauge_start(*g);
         ok = ok && gauge_keys(*g, rest);
       }
+    } else if (kind == 'w') {
+      ok = finish();
+      if (ok && out.nw >= LAYOUT_MAX_WARN) ok = lay_fail("up to 8 warnings");
+      if (ok) {
+        warn_lines[out.nw] = line_no;
+        w = &out.w[out.nw++];
+        memset(w, 0, sizeof(Warn));
+        gauge_start(w->v);
+        w->ms = 500; w->go = true; w->alert = true; w->screen = NO_SCREEN;
+        g = &w->v;
+        gauge_line = line_no;
+        ok = gauge_keys(*g, rest, w, false);
+      }
+    } else if (kind == 'i') {
+      if (!w || in_if) ok = lay_fail("an i line goes once, after its warning (w)");
+      else {
+        in_if = true;
+        w->has_if = true;
+        gauge_start(w->c);
+        g = &w->c;
+        ok = gauge_keys(*g, rest, w, true);
+      }
     } else if (kind == '+') {
-      ok = g ? gauge_keys(*g, rest) : lay_fail("'+' continues a gauge (l or r) line");
+      ok = g ? gauge_keys(*g, rest, w, in_if) : lay_fail("'+' continues a gauge (l or r) or a warning (w, i) line");
     } else {
-      ok = lay_fail("a line starts with s, l, r, + or #");
+      ok = lay_fail("a line starts with s, l, r, w, i, + or #");
     }
     if (!ok) {
       snprintf(err, sizeof(err), "line %d: %s", err_line ? err_line : line_no, lay_err);
@@ -418,6 +514,17 @@ static bool layout_parse(char *text, Layout &out) {
     return false;
   }
   if (!out.n || (out.n == 1 && out.cruise == 0)) return lay_fail("the layout needs a screen that isn't the cruise screen");
+  // Each warning's screen: the first that shows its value
+  for (uint8_t i = 0; i < out.nw; i++) {
+    Warn &wn = out.w[i];
+    for (uint8_t s = 0; s < out.n && wn.screen == NO_SCREEN; s++)
+      if (gauge_same(out.s[s].left, wn.v) || gauge_same(out.s[s].right, wn.v)) wn.screen = s;
+    if (wn.go && wn.screen == NO_SCREEN) {
+      snprintf(err, sizeof(err), "line %d: go=1, but no screen shows this value (add one, or use go=0)", warn_lines[i]);
+      strlcpy(lay_err, err, sizeof(lay_err));
+      return false;
+    }
+  }
   return true;
 }
 
@@ -487,7 +594,8 @@ void cmd_layout(char *a, char *rest, Print &out) {
       strlcpy(lay_text, lay_edit, sizeof(lay_text));
       layout_stage(lay_parse);
     }
-    out.printf("ok: %u screens\n", (unsigned)lay_parse.n);
+    if (lay_parse.nw) out.printf("ok: %u screens, %u warnings\n", (unsigned)lay_parse.n, (unsigned)lay_parse.nw);
+    else out.printf("ok: %u screens\n", (unsigned)lay_parse.n);
   } else if (!strcmp(a, "reset")) {
     Preferences p;
     if (p.begin("glay", false)) { p.remove("text"); p.end(); }

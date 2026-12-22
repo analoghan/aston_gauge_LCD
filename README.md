@@ -151,7 +151,7 @@ Changed from the AstoCAN Config app's gauge page, or with `set` on the console; 
 
 | Command | |
 |---|---|
-| `status [json]` | Every gauge value as shown, odometer, trips, backlight, CAN counters |
+| `status [json]` | Every gauge value as shown, odometer, trips, backlight, CAN counters; the layout's warnings (`"warnings":[{"text","on"}]`) and the alert shown (`"alert"`) |
 | `config [json]` | The settings, with defaults and limits |
 | `set <setting> <value>` | Change a setting; `set` alone lists them |
 | `reset <setting>` / `reset all` | Back to the default |
@@ -192,11 +192,30 @@ r b=battery t="Volts" d=2
 
 Over CAN a command is at most 150 characters, so the app sends a long gauge line as `l …` then `+ …` lines. A CAN signal's peaks, `--` after 500 ms without data, and peak recall work as for the built-in values. Lines starting `#@` are the designer's notes (the DBC signal's name, unit and range); the gauge ignores them.
 
+### Warnings (firmware 1.2.0)
+
+A layout can also hold up to 8 warnings, after its screens. Each watches a value, given as for a gauge (`b=` or `c=`…, with `m=`/`k=` for the unit of the limit):
+
+```
+w <value> above=<limit>|below=<limit> t="<alert text>" [ms=<500>] [go=0] [alert=0]
+i <value> above=<limit>|below=<limit>      optional, once, right after its w: the warning counts only while this is true too
+```
+
+A warning goes on when its value has been past the limit (`above`: at or above) for `ms` milliseconds, and off a second after it is back (or when the value stops arriving). Then, unless `go=0`, the gauge shows the first screen showing that value (a layout with `go=1` and no such screen is refused) and goes back to the screen it was on when the warning is over; unless `alert=0`, the alert text (19 bytes, as titles) covers both gauges in red until a button press (Next/Prev/P5) or the warning ending. The first warning in the list wins when several are on. For example, oil pressure under 15 PSI for a second while moving faster than 20 mph, and fuel pressure low without an alert (the engine speed, from the ECU's DBC, would do as well with `i c=…`):
+
+```
+w b=oil_psi below=15 t="OIL PRESSURE" ms=1000
+i b=speed above=20
+w b=fuel_psi below=35 go=1 alert=0
+```
+
 ## Firmware updates over CAN
 
 The gauge answers the AstoCAN Config app (`github.com/analoghan/AstoCAN-Config`) on the chassis bus as device type 3, "Aston Gauge" (`CanConf.h`, same protocol and update steps as the Aston CAN BCM and the CANisolator). In the app, **Update firmware…** on the gauge's card sends a new image: it is written to the other app slot while the gauge keeps running (the screen shows "Updating firmware" with the progress), checked (SHA-256 and the `ASTONGAUGE-FW:AstonGauge:<version>:` tag), and the gauge restarts into it. The app then confirms it. Without that confirm within 2 minutes, or after a crash, the gauge restarts into its previous firmware. Odometer and trips are saved before the restart. Do it parked.
 
 **Once, by USB:** updates over CAN need two app slots. Select **Tools → Partition Scheme → "8M with spiffs (3MB APP/1.5MB SPIFFS)"** (Flash Size 8MB) and upload once by USB. The settings area (NVS) is at the same place as in "Huge APP", so the odometer, trips and settings stay (keep "Erase All Flash Before Sketch Upload" disabled). From then on, **Sketch → Export Compiled Binary** makes the file to send: `build/esp32.esp32.esp32s3/Ultimate_Gauge_Board_AST_Animated_V2.ino.bin`. Bump `FW_VERSION_STR` for each release.
+
+**Switching back** (firmware 1.2.0): the app's **Switch to X…** starts the firmware in the other slot (the one before the last update), on trial and confirmed the same way.
 
 ## Screen preview (sim/)
 

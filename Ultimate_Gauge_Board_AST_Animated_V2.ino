@@ -10,7 +10,7 @@
 
 // Firmware version. The tag lets an updater check that an image is gauge firmware and read its version
 // (AstoCAN Config app, over CAN: CanConf.h).
-#define FW_VERSION_STR "1.1.0"
+#define FW_VERSION_STR "1.2.0"
 extern "C" __attribute__((used)) const char FW_TAG[] = "ASTONGAUGE-FW:AstonGauge:" FW_VERSION_STR ":";
 
 // ============================================================================
@@ -107,9 +107,11 @@ typedef struct {
   unsigned long last_update;    // millis() of last CAN update (0 = never received)
 } SignalState;
 
-// The built-in signals, then one for each gauge of the layout that shows a CAN signal (Layout.h)
+// The built-in signals, then one for each gauge of the layout that shows a CAN signal (Layout.h), then two for each
+// warning (its value and its i line's)
 #define LAYOUT_MAX_SCREENS 16
-#define SIG_TOTAL (SIG_COUNT + 2 * LAYOUT_MAX_SCREENS)
+#define LAYOUT_MAX_WARN 8
+#define SIG_TOTAL (SIG_COUNT + 2 * LAYOUT_MAX_SCREENS + 2 * LAYOUT_MAX_WARN)
 SignalState signals[SIG_TOTAL] = {};
 SemaphoreHandle_t display_data_mutex = NULL;
 
@@ -1321,13 +1323,14 @@ void loop(void) {
   unsigned long now = millis();
   
   // CAN-triggered screen navigation (next screen: bit 4, prev screen: bit 5 of 0x17C byte 1)
+  // A press while a warning's alert is up only puts the alert away
   if (screen_next_pending) {
     screen_next_pending = false;
-    change_screen(+1);
+    if (!warn_dismiss()) change_screen(+1);
   }
   if (screen_prev_pending) {
     screen_prev_pending = false;
-    change_screen(-1);
+    if (!warn_dismiss()) change_screen(-1);
   }
   
   // Check if odometer display update is pending
@@ -1356,7 +1359,7 @@ void loop(void) {
         
         // P5 triggers screen change
         if (pin == 5) {
-          change_screen(+1);
+          if (!warn_dismiss()) change_screen(+1);
         }
         // P6 triggers trip reset
         else if (pin == 6) {
@@ -1387,6 +1390,9 @@ void loop(void) {
   // Dim the backlight with the headlights
   update_backlight();
 
+  // The layout's warnings: their screen, their alert
+  update_warnings();
+
   // "Updating firmware" over everything while an update arrives over CAN
   update_ota_overlay();
 
@@ -1400,6 +1406,142 @@ void loop(void) {
 
   // Small delay to prevent CPU hogging, but don't block LVGL timing
   vTaskDelay(pdMS_TO_TICKS(1));
+}
+
+// ============================================================================
+// WARNINGS (the layout's w lines, Layout.h)
+// ============================================================================
+
+// Each warning's state. Main loop only.
+static struct { unsigned long since, clear_since; bool active, dismissed; } warn_st[LAYOUT_MAX_WARN];
+static int8_t warn_jumped = -1;            // The warning whose screen is shown, or -1
+static uint8_t warn_return = NO_SCREEN;    // The screen to go back to when it clears
+static lv_obj_t *warn_box[2] = { NULL, NULL }, *warn_text[2] = { NULL, NULL };
+static int8_t warn_shown = -1;             // The warning whose alert is up, or -1
+#define WARN_CLEAR_MS 1000                 // A warning clears after its condition has been false this long
+
+static bool warn_test(uint8_t op, float v, float lim) { return op == WARN_ABOVE ? v >= lim : v < lim; }
+
+// A button press: put an alert away (true), or nothing to put away (false: the press does what it always does)
+bool warn_dismiss() {
+  if (warn_shown < 0) return false;
+  for (uint8_t i = 0; i < lay.nw; i++) if (warn_st[i].active && lay.w[i].alert) warn_st[i].dismissed = true;
+  return true;
+}
+
+static void warn_alert(int8_t i) {
+  if (i == warn_shown) return;
+  if (!warn_box[0]) {
+    for (int k = 0; k < 2; k++) {              // One over each gauge (the bezel hides the middle)
+      lv_obj_t *b = lv_obj_create(lv_layer_top());
+      lv_obj_set_size(b, 348, 238);
+      lv_obj_set_pos(b, k ? 582 : 0, 2);
+      lv_obj_set_style_bg_color(b, COLOR_WARNING_BG, 0);
+      lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+      lv_obj_set_style_border_color(b, COLOR_RED, 0);
+      lv_obj_set_style_border_width(b, 4, 0);
+      lv_obj_set_style_radius(b, 16, 0);
+      lv_obj_clear_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+      lv_obj_t *l = lv_label_create(b);
+      lv_obj_set_width(l, 310);
+      lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+      lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+      lv_obj_set_style_text_color(l, COLOR_WHITE, 0);
+      lv_obj_set_style_text_font(l, &aston_48, 0);
+      lv_obj_center(l);
+      warn_box[k] = b; warn_text[k] = l;
+    }
+  }
+  for (int k = 0; k < 2; k++) {
+    if (i < 0) { lv_obj_add_flag(warn_box[k], LV_OBJ_FLAG_HIDDEN); continue; }
+    lv_label_set_text(warn_text[k], lay.w[i].v.title);
+    lv_obj_center(warn_text[k]);
+    lv_obj_clear_flag(warn_box[k], LV_OBJ_FLAG_HIDDEN);
+  }
+  warn_shown = i;
+}
+
+void update_warnings() {
+  static unsigned long last = 0;
+  unsigned long now = millis();
+  if (warn_reset) {                          // A new layout: start over
+    warn_reset = false;
+    memset(warn_st, 0, sizeof(warn_st));
+    warn_jumped = -1;
+    warn_return = NO_SCREEN;
+    warn_alert(-1);
+  }
+  if (now - last < 100 || !main_screen_loaded_time) return;
+  last = now;
+
+  bool met[LAYOUT_MAX_WARN] = {};
+  xSemaphoreTake(display_data_mutex, portMAX_DELAY);
+  for (uint8_t i = 0; i < lay.nw; i++) {
+    const Warn &w = lay.w[i];
+    const SignalState &s = signals[w.v.signal];
+    bool m = s.valid && warn_test(w.op, gauge_value(w.v, s.raw), w.lim);
+    if (m && w.has_if) {
+      const SignalState &c = signals[w.c.signal];
+      m = c.valid && warn_test(w.cop, gauge_value(w.c, c.raw), w.clim);
+    }
+    met[i] = m;
+  }
+  xSemaphoreGive(display_data_mutex);
+
+  int8_t newly = -1;
+  for (uint8_t i = 0; i < lay.nw; i++) {
+    auto &st = warn_st[i];
+    if (met[i]) {
+      st.clear_since = 0;
+      if (!st.since) st.since = now;
+      if (!st.active && now - st.since >= lay.w[i].ms) {
+        st.active = true;
+        st.dismissed = false;
+        if (newly < 0) newly = i;
+        Serial.printf("Warning: %s\n", lay.w[i].v.title);
+      }
+    } else {
+      st.since = 0;
+      if (st.active) {
+        if (!st.clear_since) st.clear_since = now;
+        if (now - st.clear_since >= WARN_CLEAR_MS) { st.active = false; Serial.printf("Warning over: %s\n", lay.w[i].v.title); }
+      }
+    }
+  }
+
+  // Its screen: the first warning in the list wins; back to the screen before once none is left (unless the
+  // driver has moved on to another screen meanwhile)
+  int8_t want = -1;
+  for (uint8_t i = 0; i < lay.nw && want < 0; i++)
+    if (warn_st[i].active && lay.w[i].go && screen_available(lay.w[i].screen)) want = i;
+  if (want >= 0) {
+    bool jump = warn_jumped < 0 || (newly >= 0 && want == newly && want != warn_jumped);
+    if (jump && current_screen_mode != lay.w[want].screen) {
+      if (warn_jumped < 0) warn_return = current_screen_mode;
+      show_screen(lay.w[want].screen);
+    }
+    if (jump) warn_jumped = want;
+  } else if (warn_jumped >= 0) {
+    if (current_screen_mode == lay.w[warn_jumped].screen && warn_return != NO_SCREEN && screen_available(warn_return))
+      show_screen(warn_return);
+    warn_jumped = -1;
+    warn_return = NO_SCREEN;
+  }
+
+  // The alert: the first active one not put away
+  int8_t alert = -1;
+  for (uint8_t i = 0; i < lay.nw && alert < 0; i++)
+    if (warn_st[i].active && lay.w[i].alert && !warn_st[i].dismissed) alert = i;
+  warn_alert(alert);
+}
+
+// For "status": the warnings and which are on. Main loop state, read by the console (a snapshot is fine).
+static void print_warnings_json(Print &out) {
+  out.print(",\"warnings\":[");
+  for (uint8_t i = 0; i < lay.nw; i++)
+    out.printf("%s{\"text\":\"%s\",\"on\":%s}", i ? "," : "", lay.w[i].v.title, warn_st[i].active ? "true" : "false");
+  out.print("]");
+  if (warn_shown >= 0 && warn_shown < lay.nw) out.printf(",\"alert\":\"%s\"", lay.w[warn_shown].v.title);
 }
 
 // ============================================================================
@@ -1492,7 +1634,9 @@ static void print_status(Print &out, bool json) {
       if (g[i].text) out.printf(",\"text\":\"%s\"", g[i].text);
       out.print("}");
     }
-    out.println("]}");
+    out.print("]");
+    print_warnings_json(out);
+    out.println("}");
     return;
   }
   out.printf("Aston Gauge %s, up %lu s, screen %u\n", FW_VERSION_STR, millis() / 1000, (unsigned)current_screen_mode);
