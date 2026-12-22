@@ -46,6 +46,8 @@ Inputs trigger on a falling edge (pulled to ground) and are polled every 50 ms. 
 
 Every screen also shows the odometer and the selected trip meter. The last screen used is restored on boot.
 
+These are the built-in screens. Since firmware 1.1.0 the screens are a **layout** the gauge keeps in flash: up to 16 screens, each half showing a built-in value or any CAN signal, with its own title, unit, decimals, colors and words. It is changed with the AstoCAN Config app's screen designer, over CAN (see [Screen layout](#screen-layout)). Without a saved layout the gauge shows the screens below.
+
 | # | Left | Right |
 |---|------|-------|
 | 0 | Coolant temp (°F). Blue < 100, red ≥ 210 | Oil pressure (PSI). Red < 20 |
@@ -153,8 +155,42 @@ Changed from the AstoCAN Config app's gauge page, or with `set` on the console; 
 | `config [json]` | The settings, with defaults and limits |
 | `set <setting> <value>` | Change a setting; `set` alone lists them |
 | `reset <setting>` / `reset all` | Back to the default |
+| `layout [show]` | The screen layout (below) |
+| `layout keys [json]` | The built-in values a layout can show |
+| `layout begin`, `layout add <line>`, `layout check`, `layout commit` | A new layout, a line at a time: `check` only checks it; `commit` checks it, keeps it in flash and shows it (nothing changes if it has a mistake) |
+| `layout reset` | Back to the built-in screens |
+| `screen [<n>]` | The screen shown, or show screen n |
 | `canconf [on\|off\|prefix <n>\|node <n>\|node auto]` | Configuration over CAN: on by default, prefix 0x1FFA, node from the MAC address |
 | `version`, `restart`, `help` | |
+
+## Screen layout
+
+`Layout.h`. The screens and what each half shows, as text kept in NVS (namespace `glay`), one item a line, `#` for comments:
+
+```
+s                     a new screen ("s cruise": the cruise screen, see above; at most one)
+l <key=value ...>     its left gauge;  r ...  its right gauge;  + ...  more keys for the gauge above
+```
+
+A gauge shows a built-in value, `b=<key>` (`layout keys` lists them: `ect`, `oil_psi`, `afr1`, … `cruise_set`), or a CAN signal described as in a DBC file: `c=<id>` `x=1` (29-bit id) `p=<start bit>` `n=<length, 1–32>` `o=m|i` (Motorola, the DBC's @0, or Intel, @1; the start bit numbered as DBC numbers it) `u=s|u` (signed) `f=<factor>` `a=<offset>`. Then, all optional for a built-in value:
+
+| Key | |
+|---|---|
+| `t="<title>"` | The title (needed for a CAN signal). Up to 19 bytes, in what the fonts can draw: letters, digits, space, `%&'()*+,-./` and `°` |
+| `m=<multiply> k=<add>` | A unit change after the value is decoded: °C to °F is `m=1.8 k=32` |
+| `d=0\|1\|2` | Decimals |
+| `col=…` | `def` (a built-in value's own colors, thresholds from the settings), `none`, `above:<red at or above>`, `below:<red below>`, `below0:<red below, while above 0>`, `temp:<blue below>:<red at or above>`, `range:<low>:<high>` (green between, red outside), in the unit shown |
+| `map=<raw>:<text>,…` | A word instead of the number for these raw values: up to 8, 7 characters each (more `map=` keys add to the list) |
+
+For example, the M1's coolant temperature from its DBC, in °F, blue when cold and red when hot, and the built-in battery voltage with two decimals:
+
+```
+s
+l c=0x649 p=7 n=8 o=m u=u a=-40 t="Water °F" m=1.8 k=32 col=temp:100:220
+r b=battery t="Volts" d=2
+```
+
+Over CAN a command is at most 150 characters, so the app sends a long gauge line as `l …` then `+ …` lines. A CAN signal's peaks, `--` after 500 ms without data, and peak recall work as for the built-in values. Lines starting `#@` are the designer's notes (the DBC signal's name, unit and range); the gauge ignores them.
 
 ## Firmware updates over CAN
 
@@ -222,10 +258,11 @@ All LVGL calls happen in the main loop. Other tasks hand off work through flags 
 
 ```
 .
-├── Ultimate_Gauge_Board_AST_Animated_V2.ino  # App: CAN decoding, screen table, odometer, tasks
+├── Ultimate_Gauge_Board_AST_Animated_V2.ino  # App: CAN decoding, built-in values, odometer, tasks
 ├── Screens.cpp/h                              # LVGL screen layout, styles, boot animation
 ├── CANBus_Driver.cpp/h                        # TWAI (CAN) setup
 ├── CanConf.h                                  # Configuration and firmware updates over CAN (AstoCAN protocol)
+├── Layout.h                                   # The screen layout: screens, built-in values and CAN signals
 ├── Display_ST7701.cpp/h                       # ST7701 panel init and backlight
 ├── LVGL_Driver.cpp/h                          # LVGL display, draw buffers, flush
 ├── I2C_Driver.cpp/h                           # I2C helpers
@@ -241,15 +278,15 @@ All LVGL calls happen in the main loop. Other tasks hand off work through flags 
 ## Customization
 
 ### Changing or adding a screen
-All screens are defined in the `SCREENS` table near the top of the `.ino`. Each side lists its title, signal, scale function, number of decimals, and color rule. A side can also give a `text` function to show words instead of a number (see the cruise screen), and a `dynamic_title` function for a title that follows the data (see the knock gauge). A screen can give an `available` function to make it selectable only some of the time. The number of screens is taken from the table. The cruise screen must stay last. Signed CAN values must be sign-extended when decoded (`(int16_t)be16(...)`) so their peaks track correctly.
+Most changes need no firmware: a [screen layout](#screen-layout) can reorder, hide or add screens and show any CAN signal, made in the AstoCAN Config app's screen designer (from DBC files) and sent over CAN.
 
-To show a new CAN value:
+A new built-in value, for something a layout can't express (a value worked out from several signals, as boost and knock are), is an entry in `BUILTINS` near the top of the `.ino`: its key, title, signal, scale function, decimals, color rule and unit. It can also give a `text` function to show words instead of a number (see `cruise`), and a `dynamic_title` function for a title that follows the data (see `knock`). Signed CAN values must be sign-extended when decoded (`(int16_t)be16(...)`) so their peaks track correctly. Then:
 1. Add an entry to `enum SignalId`
 2. Decode it in `receive_can_task()` with `update_signal()`
-3. Reference it from a `SCREENS` entry
+3. Add it to `BUILTINS`, and to `DEFAULT_LAYOUT` in `Layout.h` if the built-in screens should show it
 
 ### Thresholds and colors
-Edit the color lambdas in `SCREENS`, for example `(v > 0 && v < 20) ? COLOR_RED : COLOR_WHITE` for oil pressure.
+The built-in values' thresholds are settings (`set`, or the app's gauge page). Their color rules are the lambdas in `BUILTINS`. A layout can give any gauge its own rule (`col=`).
 
 ### Fonts and styles
 Edit `init_styles()` in `Screens.cpp`. The UI is laid out landscape (960×240, as seen in the car), and `lvgl_flush_callback()` in `LVGL_Driver.cpp` rotates it onto the sideways-mounted panel, so labels and images need no rotation of their own. Images in `images/` are stored upright (landscape). To regenerate a font, use the `lv_font_conv` options recorded in the header of each font file.

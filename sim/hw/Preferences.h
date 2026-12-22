@@ -14,6 +14,9 @@ public:
   size_t putUChar(const char *key, uint8_t v);
   float getFloat(const char *key, float def = 0);
   size_t putFloat(const char *key, float v);
+  size_t getString(const char *key, char *buf, size_t maxLen);
+  size_t putString(const char *key, const char *v);
+  bool remove(const char *key);
 private:
   char ns_[16] = "";
 };

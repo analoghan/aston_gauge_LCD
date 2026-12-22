@@ -10,7 +10,7 @@
 
 // Firmware version. The tag lets an updater check that an image is gauge firmware and read its version
 // (AstoCAN Config app, over CAN: CanConf.h).
-#define FW_VERSION_STR "1.0.1"
+#define FW_VERSION_STR "1.1.0"
 extern "C" __attribute__((used)) const char FW_TAG[] = "ASTONGAUGE-FW:AstonGauge:" FW_VERSION_STR ":";
 
 // ============================================================================
@@ -107,7 +107,10 @@ typedef struct {
   unsigned long last_update;    // millis() of last CAN update (0 = never received)
 } SignalState;
 
-SignalState signals[SIG_COUNT] = {};
+// The built-in signals, then one for each gauge of the layout that shows a CAN signal (Layout.h)
+#define LAYOUT_MAX_SCREENS 16
+#define SIG_TOTAL (SIG_COUNT + 2 * LAYOUT_MAX_SCREENS)
+SignalState signals[SIG_TOTAL] = {};
 SemaphoreHandle_t display_data_mutex = NULL;
 
 #define CAN_DATA_TIMEOUT_MS 500 // Show "--" after 500ms of no updates
@@ -199,11 +202,13 @@ typedef struct {
   void (*dynamic_title)(char *buf, size_t len, bool recall);
 } GaugeDef;
 
+// A value the gauge knows (Layout.h: b=<key>), with how it shows by default
 typedef struct {
-  GaugeDef left;
-  GaugeDef right;
-  bool (*available)(void);            // Screen can be selected right now (NULL = always)
-} ScreenDef;
+  const char *key;
+  GaugeDef    g;
+  const char *unit;                   // What g.scale gives
+  const char *what;
+} BuiltinGauge;
 
 // Cruise is enabled (Cruise_Enable = Cruise Control or Speed Limit) with live 0x661 data.
 // Drives the cruise screen's availability and the cruise icon.
@@ -217,66 +222,67 @@ static lv_color_t (*const afr_color)(float) = [](float v) {
   return (v < cfg.afr_low || v > cfg.afr_high) ? COLOR_RED : COLOR_GREEN;
 };
 
-// Screen order here is the cycle order, and the index is the saved screen mode
-static const ScreenDef SCREENS[] = {
-  { // 0: Coolant temp / oil pressure
-    { "ECT °F",      SIG_COOLANT_TEMP, [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
+// What the screens can show. The screens themselves, and how each value shows, are the layout (Layout.h); without
+// one saved, the gauge has its built-in screens (DEFAULT_LAYOUT), these values in pairs.
+static const BuiltinGauge BUILTINS[] = {
+  { "ect",        { "ECT °F",      SIG_COOLANT_TEMP, [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
       [](float v) { return (v < cfg.ect_cold) ? COLOR_BLUE : (v >= cfg.ect_hot) ? COLOR_RED : COLOR_WHITE; } },
-    { "Oil PSI",     SIG_OIL_PRESS,    [](float r) { return r * 0.1f / 6.895f; }, 0,
+    "°F", "Coolant temperature" },
+  { "oil_psi",    { "Oil PSI",     SIG_OIL_PRESS,    [](float r) { return r * 0.1f / 6.895f; }, 0,
       [](float v) { return (v > 0 && v < cfg.oil_psi_low) ? COLOR_RED : COLOR_WHITE; } },
-  },
-  { // 1: AFR (Lambda × 14.7), green 12-16, red otherwise
-    { "AFR B1",      SIG_LAMBDA_B1,    [](float r) { return r * 0.01f * 14.7f; }, 1, afr_color },
-    { "AFR B2",      SIG_LAMBDA_B2,    [](float r) { return r * 0.01f * 14.7f; }, 1, afr_color },
-  },
-  { // 2: Boost / speed
-    { "MAP PSI",     SIG_MAP,          [](float r) { return (r * 0.1f - ambient_press_kpa) / 6.895f; }, 1, NULL }, // Absolute → gauge PSI
-    { "Speed MPH",   SIG_SPEED,        [](float r) { return r * 0.1f / 1.60934f; }, 0, NULL },
-  },
-  { // 3: Fuel pressure / injector duty
-    { "LS Fuel PSI", SIG_FUEL_PRESS,   [](float r) { return r * 0.1f / 6.895f; }, 0,
+    "PSI", "Oil pressure" },
+  // AFR (Lambda × 14.7), green 12-16, red otherwise
+  { "afr1",       { "AFR B1",      SIG_LAMBDA_B1,    [](float r) { return r * 0.01f * 14.7f; }, 1, afr_color },
+    "AFR", "Air/fuel ratio, bank 1" },
+  { "afr2",       { "AFR B2",      SIG_LAMBDA_B2,    [](float r) { return r * 0.01f * 14.7f; }, 1, afr_color },
+    "AFR", "Air/fuel ratio, bank 2" },
+  { "map",        { "MAP PSI",     SIG_MAP,          [](float r) { return (r * 0.1f - ambient_press_kpa) / 6.895f; }, 1, NULL }, // Absolute → gauge PSI
+    "PSI", "Boost (manifold pressure above the outside air)" },
+  { "speed",      { "Speed MPH",   SIG_SPEED,        [](float r) { return r * 0.1f / 1.60934f; }, 0, NULL },
+    "mph", "Vehicle speed" },
+  { "fuel_psi",   { "LS Fuel PSI", SIG_FUEL_PRESS,   [](float r) { return r * 0.1f / 6.895f; }, 0,
       [](float v) { return (v > 0 && v < cfg.fuel_psi_low) ? COLOR_RED : COLOR_WHITE; } },  // Low while running
-    { "Inj Duty %",  SIG_INJ_DUTY,     [](float r) { return r; }, 0,
+    "PSI", "Low-side fuel pressure" },
+  { "inj_duty",   { "Inj Duty %",  SIG_INJ_DUTY,     [](float r) { return r; }, 0,
       [](float v) { return (v >= cfg.inj_duty_high) ? COLOR_RED : COLOR_WHITE; } },
-  },
-  { // 4: Ethanol / battery
-    { "Ethanol %",   SIG_ETHANOL,      [](float r) { return r; }, 0, NULL },
-    { "Battery V",   SIG_BATTERY,      [](float r) { return r * 0.1f; }, 1, NULL },
-  },
-  { // 5: Oil temp / intake air temp
-    { "Oil °F",      SIG_OIL_TEMP,     [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
+    "%", "Injector duty cycle" },
+  { "ethanol",    { "Ethanol %",   SIG_ETHANOL,      [](float r) { return r; }, 0, NULL },
+    "%", "Ethanol content" },
+  { "battery",    { "Battery V",   SIG_BATTERY,      [](float r) { return r * 0.1f; }, 1, NULL },
+    "V", "Battery voltage" },
+  { "oil_temp",   { "Oil °F",      SIG_OIL_TEMP,     [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
       [](float v) { return (v < cfg.oil_cold) ? COLOR_BLUE : (v >= cfg.oil_hot) ? COLOR_RED : COLOR_WHITE; } },
-    { "IAT °F",      SIG_IAT,          [](float r) { return r * 0.1f * 9.0f / 5.0f + 32.0f; }, 0,
+    "°F", "Oil temperature" },
+  { "iat",        { "IAT °F",      SIG_IAT,          [](float r) { return r * 0.1f * 9.0f / 5.0f + 32.0f; }, 0,
       [](float v) { return (v >= cfg.iat_hot) ? COLOR_RED : COLOR_WHITE; } },
-  },
-  { // 6: Gearbox temp / fuel temp
-    { "Trans °F",    SIG_GEARBOX_TEMP, [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
+    "°F", "Intake air temperature" },
+  { "trans_temp", { "Trans °F",    SIG_GEARBOX_TEMP, [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
       [](float v) { return (v >= cfg.trans_hot) ? COLOR_RED : COLOR_WHITE; } },
-    { "Fuel °F",     SIG_FUEL_TEMP,    [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
+    "°F", "Gearbox temperature" },
+  { "fuel_temp",  { "Fuel °F",     SIG_FUEL_TEMP,    [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
       [](float v) { return (v >= cfg.fuel_temp_hot) ? COLOR_RED : COLOR_WHITE; } },
-  },
-  { // 7: Ignition timing / knock retard (worst cylinder, named in the title)
-    { "Timing °",    SIG_IGN_TIMING,   [](float r) { return r * 0.1f; }, 1, NULL },
-    { "Knock",       SIG_KNOCK_RETARD, [](float r) { return r * 0.1f; }, 1,
+    "°F", "Fuel temperature" },
+  { "timing",     { "Timing °",    SIG_IGN_TIMING,   [](float r) { return r * 0.1f; }, 1, NULL },
+    "°", "Ignition timing" },
+  // Knock retard: worst cylinder, named in the title
+  { "knock",      { "Knock",       SIG_KNOCK_RETARD, [](float r) { return r * 0.1f; }, 1,
       [](float v) { return (v >= cfg.knock_red) ? COLOR_RED : COLOR_WHITE; }, NULL,
       [](char *buf, size_t len, bool recall) {
         uint8_t cyl = recall ? knock_peak_cyl : knock_worst_cyl;
         if (cyl) snprintf(buf, len, "Knock Cyl %u", (unsigned)cyl);
         else snprintf(buf, len, "Knock");
       } },
-  },
-  { // 8: Cruise control - only selectable while cruise is enabled, auto-selected when a speed is set
-    // Must stay last (SCREEN_CRUISE)
-    { "Cruise",      SIG_CRUISE_ON,    [](float r) { return r; }, 0,
+    "°", "Knock retard, worst cylinder" },
+  { "cruise",     { "Cruise",      SIG_CRUISE_ON,    [](float r) { return r; }, 0,
       [](float v) { return (v >= 1) ? COLOR_GREEN : COLOR_WHITE; },
       [](float v) { return (v >= 1) ? "On" : "Off"; } },
-    { "Set MPH",     SIG_CRUISE_SET_SPEED, [](float r) { return r * 0.1f / 1.60934f; }, 0, NULL },
-    []() { return cruise_available; },
-  },
+    "", "Cruise engaged (On / Off)" },
+  { "cruise_set", { "Set MPH",     SIG_CRUISE_SET_SPEED, [](float r) { return r * 0.1f / 1.60934f; }, 0, NULL },
+    "mph", "Cruise set speed" },
 };
+const uint8_t NUM_BUILTINS = sizeof(BUILTINS) / sizeof(BUILTINS[0]);
 
-const uint8_t NUM_SCREENS = sizeof(SCREENS) / sizeof(SCREENS[0]);
-const uint8_t SCREEN_CRUISE = NUM_SCREENS - 1; // The cruise screen is always last in SCREENS
+#include "Layout.h"   // The screens: what each shows, changed over USB or CAN
 
 // Last value/color written to a gauge's label, so LVGL is only touched on change
 typedef struct {
@@ -315,7 +321,7 @@ volatile uint32_t trip2_miles = 0;
 portMUX_TYPE odometer_mux = portMUX_INITIALIZER_UNLOCKED;
 TaskHandle_t save_task_handle = NULL; // Notify this task to request an immediate NVS save
 uint8_t last_screen_mode = 0;
-volatile uint8_t current_screen_mode = 0; // Index into SCREENS currently shown (read by the CAN task)
+volatile uint8_t current_screen_mode = 0; // Index into the layout's screens currently shown (read by the CAN task)
 uint8_t current_trip_display = 1; // 1 or 2, always starts at 1
 // show_screen() put fresh titles and "0" values up: redraw both gauges on the next update, even for the screen
 // that was already selected (after the boot screen, show_screen() restores the same mode), or a signal that has
@@ -605,7 +611,7 @@ static inline uint16_t be16(const uint8_t *bytes) {
 }
 
 // Store a new raw reading and track its peak. Caller must hold display_data_mutex.
-void update_signal(SignalId id, int32_t raw, unsigned long now) {
+void update_signal(int id, int32_t raw, unsigned long now) {
   SignalState &sig = signals[id];
   if (sig.last_update == 0 || raw > sig.max) sig.max = raw;  // First reading seeds the peak (may be negative)
   sig.raw = raw;
@@ -808,11 +814,14 @@ void receive_can_task(void *arg) {
             if (!max_recall_cleared_this_press && 
                 (now_msg - max_recall_button_press_start >= MAX_CLEAR_HOLD_MS)) {
               // 3 seconds held - clear peaks for the current screen (restart them from the current value)
-              const ScreenDef &screen = SCREENS[current_screen_mode];
-              signals[screen.left.signal].max = signals[screen.left.signal].raw;
-              signals[screen.right.signal].max = signals[screen.right.signal].raw;
-              if (screen.left.signal == SIG_KNOCK_RETARD || screen.right.signal == SIG_KNOCK_RETARD) {
-                knock_peak_cyl = knock_worst_cyl;
+              uint8_t mode = current_screen_mode;
+              if (mode < lay.n) {
+                const Screen &screen = lay.s[mode];
+                signals[screen.left.signal].max = signals[screen.left.signal].raw;
+                signals[screen.right.signal].max = signals[screen.right.signal].raw;
+                if (screen.left.signal == SIG_KNOCK_RETARD || screen.right.signal == SIG_KNOCK_RETARD) {
+                  knock_peak_cyl = knock_worst_cyl;
+                }
               }
               max_clear_active = true;
               max_recall_start_time = now_msg;
@@ -883,6 +892,7 @@ void receive_can_task(void *arg) {
           break;
         }
       }
+      layout_decode(message, now_msg);  // The layout's own CAN signals (any id, also those above)
       xSemaphoreGive(display_data_mutex);
 
       // Update current_speed_x10 outside the critical section (avoids nested lock with speed_mutex)
@@ -909,21 +919,21 @@ void receive_can_task(void *arg) {
 
 // Format, color, and write one gauge value to its label (skips unchanged text/color)
 // missing = no current data: shows "--" in white
-void update_gauge_label(lv_obj_t *label, GaugeCache &cache, const GaugeDef &gauge, float value, bool missing) {
-  lv_color_t color = (gauge.color && !missing) ? gauge.color(value) : COLOR_WHITE;
+void update_gauge_label(lv_obj_t *label, GaugeCache &cache, const Gauge &gauge, int32_t raw, bool missing) {
+  float value = missing ? 0 : gauge_value(gauge, raw);
+  lv_color_t color = missing ? COLOR_WHITE : gauge_color(gauge, raw);
 
   if (!cache.valid || missing != cache.missing || (!missing && value != cache.value)) {
-    // Right-aligned so digits don't shift: 4 chars for integers ("   0"), 5 for decimals (" 14.7")
-    char text[12];
+    // Right-aligned so digits don't shift: 4 chars for integers ("   0"), 5 with decimals (" 14.7")
+    char text[16];
     int width = (gauge.decimals == 0) ? 4 : 5;
-    if (missing) {
-      snprintf(text, sizeof(text), "%*s", width, "--");
-    } else if (gauge.text) {
-      snprintf(text, sizeof(text), "%*s", width, gauge.text(value));
+    const char *word = missing ? "--" : gauge_text(gauge, raw);
+    if (word) {
+      snprintf(text, sizeof(text), "%*s", width, word);
     } else if (gauge.decimals == 0) {
       snprintf(text, sizeof(text), "%4d", (int)lroundf(value));  // rounded, as "status" reports it (34.99 PSI is 35)
     } else {
-      snprintf(text, sizeof(text), "%5.1f", value);
+      snprintf(text, sizeof(text), "%5.*f", gauge.decimals, value);
     }
     lv_label_set_text(label, text);
     cache.value = value;
@@ -952,11 +962,11 @@ void update_cruise_screen() {
   // speed_was_set stays unchanged, so a set speed still switches once the main screen is up.
   if (main_screen_loaded_time == 0) return;
 
-  uint8_t mode = current_screen_mode;
-  if (speed_set && !speed_was_set && mode != SCREEN_CRUISE) {
+  uint8_t mode = current_screen_mode, cruise_screen = lay.cruise;   // NO_SCREEN if the layout has none
+  if (cruise_screen != NO_SCREEN && speed_set && !speed_was_set && mode != cruise_screen) {
     Serial.println("Cruise speed set, switching to cruise screen");
-    show_screen(SCREEN_CRUISE);
-  } else if (!cruise_available && mode == SCREEN_CRUISE) {
+    show_screen(cruise_screen);
+  } else if (!cruise_available && mode == cruise_screen) {
     Serial.println("Cruise disabled, leaving cruise screen");
     show_screen(last_screen_mode);
   }
@@ -973,10 +983,23 @@ void update_display_from_can_data(void) {
   if (now - last_update_time < UPDATE_INTERVAL_MS) return;
   last_update_time = now;
 
+  // A new layout (the "layout" command), or "screen <n>": before reading the mode
+  if (layout_take()) {
+    Serial.printf("New layout: %u screens\n", (unsigned)lay.n);
+    if (main_screen_loaded_time) show_screen(screen_available(current_screen_mode) ? current_screen_mode : last_screen_mode);
+    screen_redraw_pending = true;
+  }
+  int16_t go = screen_goto;
+  if (go >= 0) {
+    screen_goto = -1;
+    if (main_screen_loaded_time && screen_available(go)) show_screen(go);
+  }
+
   update_cruise_screen(); // May change screen, so run before reading the mode
 
   uint8_t mode = current_screen_mode;
-  const ScreenDef &screen = SCREENS[mode];
+  if (mode >= lay.n) mode = 0;   // Only until a new layout's screen is shown
+  const Screen &screen = lay.s[mode];
 
   // update_screen_labels() resets the labels on a mode change, so the cache is stale
   // and both gauges must be redrawn even if no new data has arrived
@@ -1014,7 +1037,7 @@ void update_display_from_can_data(void) {
   }
 
   // Mark any signal that has gone quiet as missing
-  for (int i = 0; i < SIG_COUNT; i++) {
+  for (int i = 0; i < SIG_TOTAL; i++) {
     SignalState &sig = signals[i];
     if (sig.valid && now - sig.last_update > CAN_DATA_TIMEOUT_MS) {
       sig.valid = false;
@@ -1039,8 +1062,8 @@ void update_display_from_can_data(void) {
     left_sig.updated = false;
     right_sig.updated = false;
     has_update = true;
-    if (screen.left.dynamic_title)  screen.left.dynamic_title(left_title, sizeof(left_title), max_recall_active);
-    if (screen.right.dynamic_title) screen.right.dynamic_title(right_title, sizeof(right_title), max_recall_active);
+    if (gauge_dynamic_title(screen.left))  screen.left.b->g.dynamic_title(left_title, sizeof(left_title), max_recall_active);
+    if (gauge_dynamic_title(screen.right)) screen.right.b->g.dynamic_title(right_title, sizeof(right_title), max_recall_active);
   }
 
   xSemaphoreGive(display_data_mutex);
@@ -1063,22 +1086,22 @@ void update_display_from_can_data(void) {
     strlcpy(shown_right_title, right_title, sizeof(shown_right_title));
   }
 
-  update_gauge_label(left_label_value, left_cache, screen.left, screen.left.scale(left_raw), left_missing);
-  update_gauge_label(right_label_value, right_cache, screen.right, screen.right.scale(right_raw), right_missing);
+  update_gauge_label(left_label_value, left_cache, screen.left, left_raw, left_missing);
+  update_gauge_label(right_label_value, right_cache, screen.right, right_raw, right_missing);
 }
 
 bool screen_available(uint8_t mode) {
-  return mode < NUM_SCREENS && (SCREENS[mode].available == NULL || SCREENS[mode].available());
+  return mode < lay.n && (!lay.s[mode].cruise || cruise_available);
 }
 
 // Switch to a screen by index: sets titles and resets values. Only always-available screens
 // are remembered in last_screen_mode (saved to NVS), so it is also the screen to return to.
 void show_screen(uint8_t mode) {
-  if (!screen_available(mode)) mode = 0; // Guard against a bad or unavailable saved value
+  if (!screen_available(mode)) mode = lay.cruise == 0 ? 1 : 0; // Guard against a bad or unavailable saved value
   current_screen_mode = mode;
   screen_redraw_pending = true;
-  update_screen_labels(SCREENS[mode].left.title, SCREENS[mode].right.title);
-  if (SCREENS[mode].available == NULL) {
+  update_screen_labels(lay.s[mode].left.title, lay.s[mode].right.title);
+  if (!lay.s[mode].cruise) {
     last_screen_mode = mode;
   }
 }
@@ -1087,8 +1110,8 @@ void show_screen(uint8_t mode) {
 // skipping screens that aren't currently available
 void change_screen(int delta) {
   uint8_t new_mode = current_screen_mode;
-  for (uint8_t i = 0; i < NUM_SCREENS; i++) {
-    new_mode = (new_mode + NUM_SCREENS + delta) % NUM_SCREENS;
+  for (uint8_t i = 0; i < lay.n; i++) {
+    new_mode = (new_mode + lay.n + delta) % lay.n;
     if (screen_available(new_mode)) break;
   }
   show_screen(new_mode);
@@ -1112,6 +1135,7 @@ void setup(void) {
   // Load persistent data from NVS
   load_persistent_data();
   load_config();
+  load_layout();
   cc_load();  // Before the CAN tasks: the receive task hands it frames
   Serial.println("2: NVS loaded");
   
@@ -1424,7 +1448,7 @@ void update_ota_overlay() {
 
 // Commands, one per line. Over CAN the AstoCAN Config app sends the same lines (CanConf.h: run_command()).
 //   help | version | status [json] | config [json] | set [<setting> <value>] | reset <setting>|all
-//   canconf [...] | restart
+//   layout [...] (Layout.h) | screen [<n>] | canconf [...] | restart
 
 static void print_value(Print &out, float v, uint8_t decimals) {
   if (decimals) out.printf("%.*f", decimals, v); else out.printf("%d", (int)lroundf(v));
@@ -1432,10 +1456,23 @@ static void print_value(Print &out, float v, uint8_t decimals) {
 
 // Every gauge value (scaled as on screen), plus odometer, trips, screen and backlight.
 static void print_status(Print &out, bool json) {
-  int32_t raw[SIG_COUNT];
-  bool valid[SIG_COUNT];
+  // A snapshot of the layout's gauges (the layout changes only holding the mutex). Commands run one at a time.
+  static struct { char title[LAYOUT_TITLE_MAX]; uint8_t screen, decimals; bool valid; float value; const char *text; } g[2 * LAYOUT_MAX_SCREENS];
+  uint8_t ng = 0;
   xSemaphoreTake(display_data_mutex, portMAX_DELAY);
-  for (int i = 0; i < SIG_COUNT; i++) { raw[i] = signals[i].raw; valid[i] = signals[i].valid; }
+  for (uint8_t m = 0; m < lay.n; m++) {
+    const Gauge *two[2] = { &lay.s[m].left, &lay.s[m].right };
+    for (int k = 0; k < 2; k++) {
+      const SignalState &sig = signals[two[k]->signal];
+      strlcpy(g[ng].title, two[k]->title, sizeof(g[ng].title));
+      g[ng].screen = m;
+      g[ng].decimals = two[k]->decimals;
+      g[ng].valid = sig.valid;
+      g[ng].value = gauge_value(*two[k], sig.raw);
+      g[ng].text = sig.valid ? gauge_text(*two[k], sig.raw) : NULL;   // Points into BUILTINS or the layout: stays valid
+      ng++;
+    }
+  }
   xSemaphoreGive(display_data_mutex);
   portENTER_CRITICAL(&odometer_mux);
   uint32_t odo = odometer_miles, t1 = trip_miles, t2 = trip2_miles;
@@ -1444,20 +1481,16 @@ static void print_status(Print &out, bool json) {
   bool night = headlights_on && seen != 0 && (millis() - seen < LIGHTING_TIMEOUT_MS);
 
   if (json) {
-    out.printf("{\"fw\":\"%s\",\"up\":%lu,\"screen\":%u,\"odometer\":%.2f,\"trip1\":%.2f,\"trip2\":%.2f,"
+    out.printf("{\"fw\":\"%s\",\"up\":%lu,\"screen\":%u,\"screens\":%u,\"odometer\":%.2f,\"trip1\":%.2f,\"trip2\":%.2f,"
                "\"headlights\":%s,\"backlight\":%u,\"can\":{\"on\":%s,\"rx\":%lu,\"overflows\":%lu,\"busErrors\":%lu},\"values\":[",
-               FW_VERSION_STR, millis() / 1000, (unsigned)current_screen_mode, odo / 100.0, t1 / 100.0, t2 / 100.0,
+               FW_VERSION_STR, millis() / 1000, (unsigned)current_screen_mode, (unsigned)(ng / 2), odo / 100.0, t1 / 100.0, t2 / 100.0,
                night ? "true" : "false", (unsigned)backlight_pct, can_initiated ? "true" : "false",
                (unsigned long)can_rx_total, (unsigned long)can_overflows, (unsigned long)can_bus_errors);
-    bool first = true;
-    for (uint8_t m = 0; m < NUM_SCREENS; m++) {
-      const GaugeDef *g[2] = { &SCREENS[m].left, &SCREENS[m].right };
-      for (int k = 0; k < 2; k++) {
-        out.printf("%s{\"title\":\"%s\",\"screen\":%u,\"value\":", first ? "" : ",", g[k]->title, m);
-        if (valid[g[k]->signal]) print_value(out, g[k]->scale(raw[g[k]->signal]), g[k]->decimals); else out.print("null");
-        out.print("}");
-        first = false;
-      }
+    for (uint8_t i = 0; i < ng; i++) {
+      out.printf("%s{\"title\":\"%s\",\"screen\":%u,\"value\":", i ? "," : "", g[i].title, g[i].screen);
+      if (g[i].valid) print_value(out, g[i].value, g[i].decimals); else out.print("null");
+      if (g[i].text) out.printf(",\"text\":\"%s\"", g[i].text);
+      out.print("}");
     }
     out.println("]}");
     return;
@@ -1467,13 +1500,12 @@ static void print_status(Print &out, bool json) {
   out.printf("Backlight %u %% (%s)\n", (unsigned)backlight_pct, night ? "headlights on" : "day");
   out.printf("CAN %s: %lu frames, %lu overflows, %lu bus errors\n", can_initiated ? "on" : "starting",
              (unsigned long)can_rx_total, (unsigned long)can_overflows, (unsigned long)can_bus_errors);
-  for (uint8_t m = 0; m < NUM_SCREENS; m++) {
-    const GaugeDef *g[2] = { &SCREENS[m].left, &SCREENS[m].right };
-    for (int k = 0; k < 2; k++) {
-      out.printf("  %u %-12s ", m, g[k]->title);
-      if (valid[g[k]->signal]) print_value(out, g[k]->scale(raw[g[k]->signal]), g[k]->decimals); else out.print("--");
-      out.println();
-    }
+  for (uint8_t i = 0; i < ng; i++) {
+    out.printf("  %u %-12s ", g[i].screen, g[i].title);
+    if (!g[i].valid) out.print("--");
+    else if (g[i].text) out.print(g[i].text);
+    else print_value(out, g[i].value, g[i].decimals);
+    out.println();
   }
 }
 
@@ -1533,6 +1565,8 @@ void command(char *line, Print &out) {
                 "  config [json]            settings (backlight, color thresholds)\n"
                 "  set <setting> <value>    change a setting (kept in flash); 'set' alone lists them\n"
                 "  reset <setting>|all      back to the default\n"
+                "  layout [show|keys|...]   the screens and what they show ('layout help')\n"
+                "  screen [<n>]             the screen shown, or show screen n\n"
                 "  version | canconf [...] | restart");
   } else if (!strcmp(cmd, "version")) {
     out.println("Aston Gauge " FW_VERSION_STR);
@@ -1559,6 +1593,18 @@ void command(char *line, Print &out) {
       if ((all || &c == one) && !save_cfg(c, c.def)) { out.println("flash write failed"); return; }
     }
     out.println(all ? "all settings back to their defaults" : "back to its default");
+  } else if (!strcmp(cmd, "layout")) {
+    cmd_layout(a, rest, out);
+  } else if (!strcmp(cmd, "screen")) {
+    if (a) {
+      long n;
+      if (!whole(a, 0, lay.n - 1, &n)) { out.printf("screen 0 to %u\n", (unsigned)(lay.n - 1)); return; }
+      screen_goto = n;
+      out.printf("screen %ld: %s / %s\n", n, lay.s[n].left.title, lay.s[n].right.title);
+    } else {
+      uint8_t m = current_screen_mode;
+      out.printf("screen %u of %u: %s / %s\n", (unsigned)m, (unsigned)lay.n, lay.s[m].left.title, lay.s[m].right.title);
+    }
   } else if (!strcmp(cmd, "canconf")) {
     cmd_canconf(a, rest, out);
   } else if (!strcmp(cmd, "restart")) {

@@ -181,6 +181,28 @@ uint8_t Preferences::getUChar(const char *key, uint8_t def) { const char *v = nv
 size_t Preferences::putUChar(const char *key, uint8_t v) { char b[8]; snprintf(b, sizeof b, "%u", v); nvs_put(ns_, key, 'c', b); return 1; }
 float Preferences::getFloat(const char *key, float def) { const char *v = nvs_get(ns_, key, 'f'); return v ? strtof(v, 0) : def; }
 size_t Preferences::putFloat(const char *key, float v) { char b[32]; snprintf(b, sizeof b, "%.9g", v); nvs_put(ns_, key, 'f', b); return 4; }
+// Strings: one line in the dump, so newline and backslash are escaped (\n, \\)
+size_t Preferences::getString(const char *key, char *buf, size_t maxLen) {
+  const char *v = nvs_get(ns_, key, 's');
+  if (!v || !maxLen) return 0;
+  size_t n = 0;
+  for (; *v && n + 1 < maxLen; v++) {
+    char c = *v;
+    if (c == '\\' && v[1]) { v++; c = *v == 'n' ? '\n' : *v; }
+    buf[n++] = c;
+  }
+  buf[n] = 0;
+  return n + 1;   // As on the ESP32: the length with the terminating 0
+}
+size_t Preferences::putString(const char *key, const char *v) {
+  std::string e;
+  for (const char *p = v; *p; p++) {
+    if (*p == '\n') e += "\\n"; else if (*p == '\\') e += "\\\\"; else e += *p;
+  }
+  nvs_put(ns_, key, 's', e.c_str());
+  return strlen(v);
+}
+bool Preferences::remove(const char *key) { return nvs.erase(nvs_key(ns_, key)) > 0; }
 
 // ---- CAN --------------------------------------------------------------------------------------------------------
 static bool can_installed = false;
