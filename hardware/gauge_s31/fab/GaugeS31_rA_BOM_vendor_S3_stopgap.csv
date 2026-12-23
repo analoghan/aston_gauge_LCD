@@ -1,0 +1,40 @@
+Item,Qty,Designator,Description,Manufacturer,MPN,Package,Substitute OK?,LCSC # (reference)
+1,2,"C1, C2","Capacitor, ceramic, 10uF 50V X5R 10% 1206",Samsung Electro-Mechanics,CL31A106KBHNNNE,C_1206_3216Metric,"Yes: same value, size, dielectric; equal or higher voltage",C13585
+2,1,C3,"Capacitor, ceramic, 100nF 50V X7R 10% 0603",YAGEO,CC0603KRX7R9BB104,C_0603_1608Metric,"Yes: same value, size, dielectric; equal or higher voltage",C14663
+3,4,"C4, C11, C16, C22","Capacitor, ceramic, 100nF 16V X7R 10% 0402",Samsung Electro-Mechanics,CL05B104KO5NNNC,C_0402_1005Metric,"Yes: same value, size, dielectric; equal or higher voltage",C1525
+4,1,C5,"Capacitor, ceramic, 22nF 50V X7R 10% 0402",Samsung Electro-Mechanics,CL05B223KB5NNNC,C_0402_1005Metric,"Yes: same value, size, dielectric; equal or higher voltage",C337699
+5,1,C6,"Capacitor, ceramic, 100pF 50V C0G 5% 0402",Fenghua,0402CG101J500NT,C_0402_1005Metric,"Yes: same value, size, dielectric; equal or higher voltage",C1546
+6,4,"C7, C8, C9, C10","Capacitor, ceramic, 22uF 25V X5R 20% 0805",Samsung Electro-Mechanics,CL21A226MAQNNNE,C_0805_2012Metric,"Yes: same value, size, dielectric; equal or higher voltage",C45783
+7,3,"C12, C13, C21","Capacitor, ceramic, 1uF 25V X5R 10% 0402",Samsung Electro-Mechanics,CL05A105KA5NQNC,C_0402_1005Metric,"Yes: same value, size, dielectric; equal or higher voltage",C52923
+8,1,C14,"Capacitor, ceramic, 1uF 50V X5R 10% 0603",Samsung Electro-Mechanics,CL10A105KB8NNNC,C_0603_1608Metric,"Yes: same value, size, dielectric; equal or higher voltage",C15849
+9,1,C15,"Capacitor, ceramic, 10uF 25V X5R 10% 0805",Samsung Electro-Mechanics,CL21A106KAYNNNE,C_0805_2012Metric,"Yes: same value, size, dielectric; equal or higher voltage",C15850
+10,4,"C17, C18, C19, C20","Capacitor, ceramic, 10nF 50V X7R 10% 0402",Fenghua,0402B103K500NT,C_0402_1005Metric,"Yes: same value, size, dielectric; equal or higher voltage",C1524
+11,1,D1,"TVS diode, bidirectional, 33V standoff, 600W, SMB",Littelfuse,SMBJ33CA,D_SMB,No,C83325
+12,1,D2,"Schottky diode, 100V 1A, AEC-Q101, SOD-123W",Nexperia,PMEG10010ELR-QX,Nexperia_CFP3_SOD-123W,No,C5361358
+13,2,"D3, D4","Schottky diode, 60V 2A, AEC-Q101, SOD-123W",Nexperia,PMEG6020ER-QX,Nexperia_CFP3_SOD-123W,No,C7508919
+14,1,D5,"Schottky diode, 40V 0.5A, SOD-123",onsemi,MBR0540T1G,D_SOD-123,No,C21353
+15,4,"D6, D7, D8, D9","CAN bus ESD protection, dual, 24V, AEC-Q101, SOT-23",onsemi,SZNUP2105LT1G,SOT-23,No,C233494
+16,1,F1,"Fuse, fast acting, 1A 63V, 1206",Littelfuse,0466001.NRHF,Fuse_1206_3216Metric,No,C151135
+17,1,FB1,"Ferrite bead, 600R@100MHz, 500mA, 0805",Sunlord,GZ2012D601TF,L_0805_2012Metric,No,C1017
+18,1,J1,"Connector, DuraClik 6-pos 2.0mm, right angle, SMT",Molex,5023520600,Molex_DuraClik_502352-0600_1x06-1MP_P2.00mm_Horizontal,No,C114106
+19,1,J2,"FPC connector, 40-pos 0.5mm, bottom contact, right angle, SMT",Hirose,FH12-40S-0.5SH(55),Hirose_FH12-40S-0.5SH_1x40-1MP_P0.50mm_Horizontal,No,C202114
+20,1,J3,"USB-C receptacle, 16-pin, USB 2.0",Korean Hroparts (HRO),TYPE-C-31-M-12,USB_C_Receptacle_HRO_TYPE-C-31-M-12,No,C165948
+21,1,L1,"Power inductor, 10uH 20%, 5x5x4mm",Sunlord,SWPA5040S100MT,L_Sunlord_SWPA5040S,No,C84608
+22,1,L2,"Power inductor, 10uH 20%, 4x4x3mm",Sunlord,SWPA4030S100MT,L_Sunlord_SWPA4030S,No,C38117
+23,1,R1,"Resistor, thick film, 160k 1% 0402",UNI-ROYAL,0402WGF1603TCE,R_0402_1005Metric,"Yes: same value, size, tolerance",C25757
+24,1,R2,"Resistor, thick film, 6.8k 1% 0402",UNI-ROYAL,0402WGF6801TCE,R_0402_1005Metric,"Yes: same value, size, tolerance",C25917
+25,1,R3,"Resistor, thick film, 31.6k 1% 0402",UNI-ROYAL,0402WGF3162TCE,R_0402_1005Metric,"Yes: same value, size, tolerance",C11463
+26,4,"R4, R5, R6, R8","Resistor, thick film, 10k 1% 0402",UNI-ROYAL,0402WGF1002TCE,R_0402_1005Metric,"Yes: same value, size, tolerance",C25744
+27,1,R7,"Resistor, thick film, 33R 1% 0402",UNI-ROYAL,0402WGF330JTCE,R_0402_1005Metric,"Yes: same value, size, tolerance",C25105
+28,1,R9,"Resistor, thick film, 10R 1% 0402",UNI-ROYAL,0402WGF100JTCE,R_0402_1005Metric,"Yes: same value, size, tolerance",C25077
+29,1,R10,"Resistor, thick film, 100k 1% 0402",UNI-ROYAL,0402WGF1003TCE,R_0402_1005Metric,"Yes: same value, size, tolerance",C25741
+30,2,"R11, R22","Resistor, thick film, 120R 1% 0603",UNI-ROYAL,0603WAF1200T5E,R_0603_1608Metric,"Yes: same value, size, tolerance",C22787
+31,4,"R12, R14, R16, R18","Resistor, thick film, 4.7k 1% 0402",UNI-ROYAL,0402WGF4701TCE,R_0402_1005Metric,"Yes: same value, size, tolerance",C25900
+32,4,"R13, R15, R17, R19","Resistor, thick film, 47k 1% 0402",UNI-ROYAL,0402WGF4702TCE,R_0402_1005Metric,"Yes: same value, size, tolerance",C25792
+33,2,"R20, R21","Resistor, thick film, 5.1k 1% 0402",UNI-ROYAL,0402WGF5101TCE,R_0402_1005Metric,"Yes: same value, size, tolerance",C25905
+34,2,"S1, S2","Tactile switch, SPST, 4x3x2mm, SMT",XUNPU,TS-1088-AR02016,SW_SPST_TS-1088-xR020,No,C720477
+35,1,U1,"Buck regulator, 60V 3.5A, AEC-Q100, SO-8 PowerPAD",Texas Instruments,TPS54360BQDDARQ1,Texas_HSOP-8-1EP_3.9x4.9mm_P1.27mm_ThermalVias,No,C2687968
+36,1,U2,"CAN FD transceiver, 3.3V, AEC-Q100, SOT-23-8",Texas Instruments,TCAN3404DDFRQ1,TSOT-23-8,No,C32428067
+37,1,U3,"ESP32-S3 module, 16MB flash, 8MB PSRAM, external antenna",Espressif Systems,ESP32-S3-WROOM-1U-N16R8,ESP32-S31_S3-WROOM-1U,No,C3013946
+38,1,U4,"LED backlight driver, boost, SC-70-5",Texas Instruments,TPS61169DCKR,SOT-353_SC-70-5,No,C71045
+39,1,U5,"USB ESD protection, SOT-23-6",UMW (Youtai),USBLC6-2SC6,SOT-23-6,Yes: STMicroelectronics USBLC6-2SC6,C2687116

@@ -1,0 +1,242 @@
+{
+ "C13585": {
+  "mfr": "Samsung Electro-Mechanics",
+  "mpn": "CL31A106KBHNNNE",
+  "desc": "Capacitor, ceramic, 10uF 50V X5R 10% 1206",
+  "sub": "Yes: same value, size, dielectric; equal or higher voltage"
+ },
+ "C14663": {
+  "mfr": "YAGEO",
+  "mpn": "CC0603KRX7R9BB104",
+  "desc": "Capacitor, ceramic, 100nF 50V X7R 10% 0603",
+  "sub": "Yes: same value, size, dielectric; equal or higher voltage"
+ },
+ "C1525": {
+  "mfr": "Samsung Electro-Mechanics",
+  "mpn": "CL05B104KO5NNNC",
+  "desc": "Capacitor, ceramic, 100nF 16V X7R 10% 0402",
+  "sub": "Yes: same value, size, dielectric; equal or higher voltage"
+ },
+ "C337699": {
+  "mfr": "Samsung Electro-Mechanics",
+  "mpn": "CL05B223KB5NNNC",
+  "desc": "Capacitor, ceramic, 22nF 50V X7R 10% 0402",
+  "sub": "Yes: same value, size, dielectric; equal or higher voltage"
+ },
+ "C1546": {
+  "mfr": "Fenghua",
+  "mpn": "0402CG101J500NT",
+  "desc": "Capacitor, ceramic, 100pF 50V C0G 5% 0402",
+  "sub": "Yes: same value, size, dielectric; equal or higher voltage"
+ },
+ "C45783": {
+  "mfr": "Samsung Electro-Mechanics",
+  "mpn": "CL21A226MAQNNNE",
+  "desc": "Capacitor, ceramic, 22uF 25V X5R 20% 0805",
+  "sub": "Yes: same value, size, dielectric; equal or higher voltage"
+ },
+ "C52923": {
+  "mfr": "Samsung Electro-Mechanics",
+  "mpn": "CL05A105KA5NQNC",
+  "desc": "Capacitor, ceramic, 1uF 25V X5R 10% 0402",
+  "sub": "Yes: same value, size, dielectric; equal or higher voltage"
+ },
+ "C15849": {
+  "mfr": "Samsung Electro-Mechanics",
+  "mpn": "CL10A105KB8NNNC",
+  "desc": "Capacitor, ceramic, 1uF 50V X5R 10% 0603",
+  "sub": "Yes: same value, size, dielectric; equal or higher voltage"
+ },
+ "C15850": {
+  "mfr": "Samsung Electro-Mechanics",
+  "mpn": "CL21A106KAYNNNE",
+  "desc": "Capacitor, ceramic, 10uF 25V X5R 10% 0805",
+  "sub": "Yes: same value, size, dielectric; equal or higher voltage"
+ },
+ "C1524": {
+  "mfr": "Fenghua",
+  "mpn": "0402B103K500NT",
+  "desc": "Capacitor, ceramic, 10nF 50V X7R 10% 0402",
+  "sub": "Yes: same value, size, dielectric; equal or higher voltage"
+ },
+ "C83325": {
+  "mfr": "Littelfuse",
+  "mpn": "SMBJ33CA",
+  "desc": "TVS diode, bidirectional, 33V standoff, 600W, SMB",
+  "sub": "No"
+ },
+ "C5361358": {
+  "mfr": "Nexperia",
+  "mpn": "PMEG10010ELR-QX",
+  "desc": "Schottky diode, 100V 1A, AEC-Q101, SOD-123W",
+  "sub": "No"
+ },
+ "C7508919": {
+  "mfr": "Nexperia",
+  "mpn": "PMEG6020ER-QX",
+  "desc": "Schottky diode, 60V 2A, AEC-Q101, SOD-123W",
+  "sub": "No"
+ },
+ "C21353": {
+  "mfr": "onsemi",
+  "mpn": "MBR0540T1G",
+  "desc": "Schottky diode, 40V 0.5A, SOD-123",
+  "sub": "No"
+ },
+ "C233494": {
+  "mfr": "onsemi",
+  "mpn": "SZNUP2105LT1G",
+  "desc": "CAN bus ESD protection, dual, 24V, AEC-Q101, SOT-23",
+  "sub": "No"
+ },
+ "C151135": {
+  "mfr": "Littelfuse",
+  "mpn": "0466001.NRHF",
+  "desc": "Fuse, fast acting, 1A 63V, 1206",
+  "sub": "No"
+ },
+ "C1017": {
+  "mfr": "Sunlord",
+  "mpn": "GZ2012D601TF",
+  "desc": "Ferrite bead, 600R@100MHz, 500mA, 0805",
+  "sub": "No"
+ },
+ "C114106": {
+  "mfr": "Molex",
+  "mpn": "5023520600",
+  "desc": "Connector, DuraClik 6-pos 2.0mm, right angle, SMT",
+  "sub": "No"
+ },
+ "C202114": {
+  "mfr": "Hirose",
+  "mpn": "FH12-40S-0.5SH(55)",
+  "desc": "FPC connector, 40-pos 0.5mm, bottom contact, right angle, SMT",
+  "sub": "No"
+ },
+ "C165948": {
+  "mfr": "Korean Hroparts (HRO)",
+  "mpn": "TYPE-C-31-M-12",
+  "desc": "USB-C receptacle, 16-pin, USB 2.0",
+  "sub": "No"
+ },
+ "C84608": {
+  "mfr": "Sunlord",
+  "mpn": "SWPA5040S100MT",
+  "desc": "Power inductor, 10uH 20%, 5x5x4mm",
+  "sub": "No"
+ },
+ "C38117": {
+  "mfr": "Sunlord",
+  "mpn": "SWPA4030S100MT",
+  "desc": "Power inductor, 10uH 20%, 4x4x3mm",
+  "sub": "No"
+ },
+ "C25757": {
+  "mfr": "UNI-ROYAL",
+  "mpn": "0402WGF1603TCE",
+  "desc": "Resistor, thick film, 160k 1% 0402",
+  "sub": "Yes: same value, size, tolerance"
+ },
+ "C25917": {
+  "mfr": "UNI-ROYAL",
+  "mpn": "0402WGF6801TCE",
+  "desc": "Resistor, thick film, 6.8k 1% 0402",
+  "sub": "Yes: same value, size, tolerance"
+ },
+ "C11463": {
+  "mfr": "UNI-ROYAL",
+  "mpn": "0402WGF3162TCE",
+  "desc": "Resistor, thick film, 31.6k 1% 0402",
+  "sub": "Yes: same value, size, tolerance"
+ },
+ "C25744": {
+  "mfr": "UNI-ROYAL",
+  "mpn": "0402WGF1002TCE",
+  "desc": "Resistor, thick film, 10k 1% 0402",
+  "sub": "Yes: same value, size, tolerance"
+ },
+ "C25105": {
+  "mfr": "UNI-ROYAL",
+  "mpn": "0402WGF330JTCE",
+  "desc": "Resistor, thick film, 33R 1% 0402",
+  "sub": "Yes: same value, size, tolerance"
+ },
+ "C25077": {
+  "mfr": "UNI-ROYAL",
+  "mpn": "0402WGF100JTCE",
+  "desc": "Resistor, thick film, 10R 1% 0402",
+  "sub": "Yes: same value, size, tolerance"
+ },
+ "C25741": {
+  "mfr": "UNI-ROYAL",
+  "mpn": "0402WGF1003TCE",
+  "desc": "Resistor, thick film, 100k 1% 0402",
+  "sub": "Yes: same value, size, tolerance"
+ },
+ "C22787": {
+  "mfr": "UNI-ROYAL",
+  "mpn": "0603WAF1200T5E",
+  "desc": "Resistor, thick film, 120R 1% 0603",
+  "sub": "Yes: same value, size, tolerance"
+ },
+ "C25900": {
+  "mfr": "UNI-ROYAL",
+  "mpn": "0402WGF4701TCE",
+  "desc": "Resistor, thick film, 4.7k 1% 0402",
+  "sub": "Yes: same value, size, tolerance"
+ },
+ "C25792": {
+  "mfr": "UNI-ROYAL",
+  "mpn": "0402WGF4702TCE",
+  "desc": "Resistor, thick film, 47k 1% 0402",
+  "sub": "Yes: same value, size, tolerance"
+ },
+ "C25905": {
+  "mfr": "UNI-ROYAL",
+  "mpn": "0402WGF5101TCE",
+  "desc": "Resistor, thick film, 5.1k 1% 0402",
+  "sub": "Yes: same value, size, tolerance"
+ },
+ "C720477": {
+  "mfr": "XUNPU",
+  "mpn": "TS-1088-AR02016",
+  "desc": "Tactile switch, SPST, 4x3x2mm, SMT",
+  "sub": "No"
+ },
+ "C2687968": {
+  "mfr": "Texas Instruments",
+  "mpn": "TPS54360BQDDARQ1",
+  "desc": "Buck regulator, 60V 3.5A, AEC-Q100, SO-8 PowerPAD",
+  "sub": "No"
+ },
+ "C32428067": {
+  "mfr": "Texas Instruments",
+  "mpn": "TCAN3404DDFRQ1",
+  "desc": "CAN FD transceiver, 3.3V, AEC-Q100, SOT-23-8",
+  "sub": "No"
+ },
+ "C9900347640": {
+  "mfr": "Espressif Systems",
+  "mpn": "ESP32-S31-WROOM-1U-N16R16V",
+  "desc": "ESP32-S31 module, 16MB flash, 16MB PSRAM, external antenna",
+  "sub": "No"
+ },
+ "C71045": {
+  "mfr": "Texas Instruments",
+  "mpn": "TPS61169DCKR",
+  "desc": "LED backlight driver, boost, SC-70-5",
+  "sub": "No"
+ },
+ "C2687116": {
+  "mfr": "UMW (Youtai)",
+  "mpn": "USBLC6-2SC6",
+  "desc": "USB ESD protection, SOT-23-6",
+  "sub": "Yes: STMicroelectronics USBLC6-2SC6"
+ },
+ "C3013946": {
+  "mfr": "Espressif Systems",
+  "mpn": "ESP32-S3-WROOM-1U-N16R8",
+  "desc": "ESP32-S3 module, 16MB flash, 8MB PSRAM, external antenna",
+  "sub": "No"
+ }
+}

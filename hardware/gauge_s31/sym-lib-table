@@ -1,0 +1,4 @@
+(sym_lib_table
+	(version 7)
+	(lib (name "GaugeS31")(type "KiCad")(uri "${KIPRJMOD}/GaugeS31.kicad_sym")(options "")(descr "Gauge S31 local symbols"))
+)
