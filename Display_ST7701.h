@@ -11,14 +11,26 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_rgb.h"
 
+#include "GaugeBoard.h"
 #include "LVGL_Driver.h"
-#include "I2C_Driver.h"
 
-#include "TCA9554PWR.h"
-
+#if GAUGE_BOARD == GAUGE_BOARD_REV_A
+#define LCD_CLK_PIN           PIN_LCD_B0          // shared with the RGB bus: only used before it starts
+#define LCD_MOSI_PIN          PIN_LCD_B1
+#define LCD_BACKLIGHT_PIN     PIN_LCD_BACKLIGHT
+#define LCD_SPI_HZ            (10 * 1000 * 1000)  // the lines run on to the RGB bus's filters and the panel
+#else
 #define LCD_CLK_PIN           2
 #define LCD_MOSI_PIN          1 
 #define LCD_BACKLIGHT_PIN     6
+#define LCD_SPI_HZ            (40 * 1000 * 1000)
+#endif
+
+#if CONFIG_IDF_TARGET_ESP32S31
+#define LCD_RGB_CLK_SRC       LCD_CLK_SRC_DEFAULT // 160 MHz PLL
+#else
+#define LCD_RGB_CLK_SRC       LCD_CLK_SRC_XTAL
+#endif
 
 // Backlight
 #define frequency             20000     // PWM frequency
@@ -66,6 +78,28 @@
 //////////////////// Please update the following configuration according to your board spec ////////////////////////////
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
+#if GAUGE_BOARD == GAUGE_BOARD_REV_A   // hardware/gauge_s31/gauge_pins.h; RGB565: DATA0-4 blue, 5-10 green, 11-15 red
+#define ESP_PANEL_LCD_PIN_NUM_RGB_HSYNC           (PIN_LCD_HS)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_VSYNC           (PIN_LCD_VS)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DE              (PIN_LCD_DE)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_PCLK            (PIN_LCD_PCLK)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DATA0           (PIN_LCD_B0)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DATA1           (PIN_LCD_B1)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DATA2           (PIN_LCD_B2)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DATA3           (PIN_LCD_B3)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DATA4           (PIN_LCD_B4)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DATA5           (PIN_LCD_G0)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DATA6           (PIN_LCD_G1)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DATA7           (PIN_LCD_G2)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DATA8           (PIN_LCD_G3)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DATA9           (PIN_LCD_G4)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DATA10          (PIN_LCD_G5)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DATA11          (PIN_LCD_R0)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DATA12          (PIN_LCD_R1)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DATA13          (PIN_LCD_R2)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DATA14          (PIN_LCD_R3)
+#define ESP_PANEL_LCD_PIN_NUM_RGB_DATA15          (PIN_LCD_R4)
+#else
 #define ESP_PANEL_LCD_PIN_NUM_RGB_HSYNC           (38)
 #define ESP_PANEL_LCD_PIN_NUM_RGB_VSYNC           (39)
 #define ESP_PANEL_LCD_PIN_NUM_RGB_DE              (40)
@@ -86,6 +120,7 @@
 #define ESP_PANEL_LCD_PIN_NUM_RGB_DATA13          (17)
 #define ESP_PANEL_LCD_PIN_NUM_RGB_DATA14          (18)
 #define ESP_PANEL_LCD_PIN_NUM_RGB_DATA15          (8)
+#endif
 #define ESP_PANEL_LCD_PIN_NUM_RGB_DISP            (-1)
 
 extern esp_lcd_panel_handle_t panel_handle;

@@ -1,8 +1,8 @@
 #include <Arduino.h>
 #include <Preferences.h>
+#include "GaugeBoard.h"
 #include "CANBus_Driver.h"
 #include "LVGL_Driver.h"
-#include "I2C_Driver.h"
 #include "Screens.h"
 
 #include <freertos/FreeRTOS.h>
@@ -10,8 +10,11 @@
 
 // Firmware version. The tag lets an updater check that an image is gauge firmware and read its version
 // (AstoCAN Config app, over CAN: CanConf.h).
-#define FW_VERSION_STR "1.2.0"
+#define FW_VERSION_STR "1.4.0-dev1"
 extern "C" __attribute__((used)) const char FW_TAG[] = "ASTONGAUGE-FW:AstonGauge:" FW_VERSION_STR ":";
+#if GAUGE_BOARD != GAUGE_BOARD_ORIGINAL
+extern "C" __attribute__((used)) const char HW_TAG[] = "ASTONGAUGE-HW:" BOARD_HW_ID ":";   // which board it's for (CanConf.h)
+#endif
 
 // ============================================================================
 // GLOBAL VARIABLES AND CONFIGURATION
@@ -24,16 +27,16 @@ Preferences preferences;
 volatile bool can_initiated = false;
 volatile unsigned long last_can_message_time = 0;
 volatile unsigned long last_loop_time = 0;
+uint32_t loop_gap_max_ms = 0;   // Longest time between two loop() passes since the last report. Main loop only.
 volatile uint32_t can_rx_total = 0, can_overflows = 0, can_bus_errors = 0;   // Since boot, for "status"
 #define CAN_TIMEOUT_MS 5000
 #define LOOP_TIMEOUT_MS 1000
 #define CAN_INIT_RETRY_MS 5000
 
-// TCA9554 P5-P8 Input Monitoring
-bool tca_present = false; // Expander answered at boot; skip all access if not
-uint8_t tca_inputs_last_state = 0xFF;  // Assume all pulled high initially
-unsigned long last_tca_check = 0;
-#define TCA_CHECK_INTERVAL_MS 50  // Check every 50ms
+// Buttons (GaugeBoard.h)
+uint8_t buttons_last = 0;           // BTN_... bits held down at the last check
+unsigned long last_button_check = 0;
+#define BUTTON_CHECK_INTERVAL_MS 50
 
 // Status Icon Control
 // millis() each status was last seen active on CAN (0 = never); icon shows within ICON_TIMEOUT_MS
@@ -331,6 +334,7 @@ uint8_t current_trip_display = 1; // 1 or 2, always starts at 1
 bool screen_redraw_pending = false;
 
 #include "CanConf.h"  // Configuration and firmware updates over CAN (needs FW_VERSION_STR above)
+#include "WifiTest.h" // Wi-Fi stability test (prototype): off until the console's "wifi on"
 
 // New firmware starts unconfirmed: it confirms itself after 10 s of running, or, after an update over CAN,
 // when the app confirms it (CanConf.h). A crash or a restart before that and the bootloader goes back to the
@@ -548,28 +552,31 @@ void odometer_update_task(void *arg) {
 }
 
 void drivers_init(void) {
-  i2c_init();
-
-  Serial.println("Scanning for TCA9554...");
-  for (int attempt = 0; attempt < 10; attempt++) {
-    if (i2c_scan_address(TCA9554_ADDRESS)) {
-      tca_present = true;
-      break;
-    }
-    delay(50);
-  }
-
-  if (!tca_present) {
-    Serial.println("TCA9554 not detected! Skipping expander init.");
-  } else {
-    // Initialize TCA9554 with P5-P8 as inputs (bits 4-7 = 1), others as output (0)
-    // Binary: 1111 0000 = 0xF0
-    tca9554pwr_init(0xF0);
-    Serial.println("TCA9554 initialized with P5-P8 as inputs");
-  }
+  board_init();
   lcd_init();
   lvgl_init();
 }
+
+#if BOARD_HAS_CAN2
+// CAN2 listens and counts. Nothing uses its data yet: the bus it will be on may use the M1's IDs for something else,
+// so its frames must not go through receive_can_task()'s decoder. Decode what's wanted from it here.
+volatile bool can2_started = false;
+volatile uint32_t can2_rx_total = 0;
+
+void can2_task(void *arg) {
+  vTaskDelay(pdMS_TO_TICKS(5000));
+  while (!can2_init()) {
+    Serial.println("CAN2 init failed, retrying");
+    vTaskDelay(pdMS_TO_TICKS(CAN_INIT_RETRY_MS));
+  }
+  can2_started = true;
+  Serial.println("CAN2 started (listening only)");
+  for (;;) {
+    twai_message_t message;
+    if (can2_receive(&message, portMAX_DELAY) == ESP_OK) can2_rx_total++;
+  }
+}
+#endif
 
 void delayed_can_init_task(void *arg)
 {
@@ -659,17 +666,17 @@ void receive_can_task(void *arg) {
   bool nav_prev_last = false;
 
   while (1) {
-    twai_read_alerts(&alerts, 0);
+    can_read_alerts(&alerts);
 
     // Bus-off: controller stops participating until recovery completes (128 x 11 recessive bits)
     if (alerts & TWAI_ALERT_BUS_OFF) {
       Serial.println("CAN bus-off, initiating recovery...");
-      twai_initiate_recovery();
+      can_initiate_recovery();
       bus_recovering = true;
     }
     if (alerts & TWAI_ALERT_BUS_RECOVERED) {
       Serial.println("CAN bus recovered, restarting driver");
-      twai_start();
+      can_restart();
       bus_recovering = false;
     }
     if (bus_recovering) {
@@ -691,7 +698,7 @@ void receive_can_task(void *arg) {
 
     // Blocks up to 10ms when the queue is empty, which also yields to other core 0 tasks
     twai_message_t message;
-    esp_err_t err = twai_receive(&message, pdMS_TO_TICKS(10));
+    esp_err_t err = can_receive(&message, pdMS_TO_TICKS(10));
     
     if (err == ESP_OK) {
       msg_count++;
@@ -1151,13 +1158,16 @@ void setup(void) {
   screens_init();
   Serial.println("5: Screens init");
   
-  if (tca_present) set_exio(EXIO_PIN4, Low);
+  board_ready();
 
   esp_reset_reason_t reason = esp_reset_reason();
   Serial.printf("Reset reason: %d\n", reason);
 
   xTaskCreatePinnedToCore(receive_can_task, "RX_CAN", 4096, NULL, 1, NULL, 0);  // Core 0, priority 1
   xTaskCreatePinnedToCore(delayed_can_init_task, "Init_CAN", 4096, NULL, 1, NULL, 1);  
+#if BOARD_HAS_CAN2
+  xTaskCreatePinnedToCore(can2_task, "RX_CAN2", 4096, NULL, 1, NULL, 0);
+#endif
   xTaskCreatePinnedToCore(health_monitor_task, "Monitor", 4096, NULL, 1, NULL, 0);
   xTaskCreatePinnedToCore(periodic_save_task, "Save_NVS", 4096, NULL, 1, &save_task_handle, 0);
   xTaskCreatePinnedToCore(odometer_update_task, "Odometer", 4096, NULL, 1, NULL, 0);
@@ -1312,6 +1322,8 @@ void report_memory() {
   lvgl_take_render_stats(&frames, &avg_us, &max_us);
   Serial.printf("RENDER: %lu frames in %u ms, avg %lu us, max %lu us\n",
                 (unsigned long)frames, (unsigned)MEM_REPORT_MS, (unsigned long)avg_us, (unsigned long)max_us);
+  if (main_screen_loaded_time) wifi_test_sample(frames, avg_us, max_us, loop_gap_max_ms);  // Not the boot animation
+  loop_gap_max_ms = 0;
 #endif
 }
 
@@ -1319,8 +1331,9 @@ void loop(void) {
   static unsigned long last_lvgl_time = 0;
   const unsigned long LVGL_INTERVAL_MS = 16; // Run LVGL at ~60Hz
   
-  last_loop_time = millis();
   unsigned long now = millis();
+  if (last_loop_time && now - last_loop_time > loop_gap_max_ms) loop_gap_max_ms = now - last_loop_time;
+  last_loop_time = now;
   
   // CAN-triggered screen navigation (next screen: bit 4, prev screen: bit 5 of 0x17C byte 1)
   // A press while a warning's alert is up only puts the alert away
@@ -1339,44 +1352,23 @@ void loop(void) {
     update_odometer_display();
   }
   
-  // Check TCA9554 P5-P8 input states periodically
-  uint8_t current_state;
-  bool tca_poll_due = tca_present && (now - last_tca_check >= TCA_CHECK_INTERVAL_MS);
-  if (tca_poll_due) last_tca_check = now;
-  // Skip the edge check entirely if the I2C read fails, so a bad read can't fake a button press
-  if (tca_poll_due && i2c_read(TCA9554_ADDRESS, TCA9554_INPUT_REG, &current_state, 1)) {
-
-    // Check each pin (P5-P8) for falling edge (high to low transition = pulled to ground)
-    // P5 = bit 4, P6 = bit 5, P7 = bit 6, P8 = bit 7
-    for (int pin = 5; pin <= 8; pin++) {
-      uint8_t bit_mask = (1 << (pin - 1));
-      bool last_state = (tca_inputs_last_state & bit_mask) != 0;
-      bool curr_state = (current_state & bit_mask) != 0;
-      
-      // Detect falling edge
-      if (last_state && !curr_state) {
-        Serial.printf("TCA9554 P%d triggered - pulled to ground!\n", pin);
-        
-        // P5 triggers screen change
-        if (pin == 5) {
-          if (!warn_dismiss()) change_screen(+1);
-        }
-        // P6 triggers trip reset
-        else if (pin == 6) {
-          reset_current_trip();
-        }
-        // P7 triggers trip switch
-        else if (pin == 7) {
-          switch_trip_display();
-        }
-      }
+  // Buttons: act on the press, not while held. A failed read is skipped, so it can't fake a press.
+  if (now - last_button_check >= BUTTON_CHECK_INTERVAL_MS) {
+    last_button_check = now;
+    uint8_t pressed;
+    if (board_read_buttons(&pressed)) {
+      const uint8_t hit = pressed & ~buttons_last;
+      buttons_last = pressed;
+      if (hit) Serial.printf("Button press: 0x%X\n", hit);
+      if ((hit & BTN_NEXT_SCREEN) && !warn_dismiss()) change_screen(+1);
+      if (hit & BTN_TRIP_RESET) reset_current_trip();
+      if (hit & BTN_TRIP_SWITCH) switch_trip_display();
     }
-    
-    tca_inputs_last_state = current_state;
   }
   
   // Run LVGL timer handler at consistent intervals
   if (now - last_lvgl_time >= LVGL_INTERVAL_MS) {
+    if (wifi_redraw) lv_obj_invalidate(lv_screen_active());  // Stability test: the most display load there is
     lv_timer_handler();
     last_lvgl_time = now;
   }
@@ -1590,7 +1582,7 @@ void update_ota_overlay() {
 
 // Commands, one per line. Over CAN the AstoCAN Config app sends the same lines (CanConf.h: run_command()).
 //   help | version | status [json] | config [json] | set [<setting> <value>] | reset <setting>|all
-//   layout [...] (Layout.h) | screen [<n>] | canconf [...] | restart
+//   layout [...] (Layout.h) | screen [<n>] | canconf [...] | wifi [...] (WifiTest.h) | restart
 
 static void print_value(Print &out, float v, uint8_t decimals) {
   if (decimals) out.printf("%.*f", decimals, v); else out.printf("%d", (int)lroundf(v));
@@ -1622,6 +1614,9 @@ static void print_status(Print &out, bool json) {
   unsigned long seen = last_lighting_time;
   bool night = headlights_on && seen != 0 && (millis() - seen < LIGHTING_TIMEOUT_MS);
 
+#if BOARD_HAS_CAN2
+  uint32_t can2_missed = 0, can2_errors = 0;
+#endif
   if (json) {
     out.printf("{\"fw\":\"%s\",\"up\":%lu,\"screen\":%u,\"screens\":%u,\"odometer\":%.2f,\"trip1\":%.2f,\"trip2\":%.2f,"
                "\"headlights\":%s,\"backlight\":%u,\"can\":{\"on\":%s,\"rx\":%lu,\"overflows\":%lu,\"busErrors\":%lu},\"values\":[",
@@ -1636,6 +1631,11 @@ static void print_status(Print &out, bool json) {
     }
     out.print("]");
     print_warnings_json(out);
+#if BOARD_HAS_CAN2
+    can2_counts(&can2_missed, &can2_errors);
+    out.printf(",\"can2\":{\"on\":%s,\"rx\":%lu,\"overflows\":%lu,\"busErrors\":%lu}", can2_started ? "true" : "false",
+               (unsigned long)can2_rx_total, (unsigned long)can2_missed, (unsigned long)can2_errors);
+#endif
     out.println("}");
     return;
   }
@@ -1644,6 +1644,11 @@ static void print_status(Print &out, bool json) {
   out.printf("Backlight %u %% (%s)\n", (unsigned)backlight_pct, night ? "headlights on" : "day");
   out.printf("CAN %s: %lu frames, %lu overflows, %lu bus errors\n", can_initiated ? "on" : "starting",
              (unsigned long)can_rx_total, (unsigned long)can_overflows, (unsigned long)can_bus_errors);
+#if BOARD_HAS_CAN2
+  can2_counts(&can2_missed, &can2_errors);
+  out.printf("CAN2 %s: %lu frames, %lu overflows, %lu bus errors\n", can2_started ? "listening" : "starting",
+             (unsigned long)can2_rx_total, (unsigned long)can2_missed, (unsigned long)can2_errors);
+#endif
   for (uint8_t i = 0; i < ng; i++) {
     out.printf("  %u %-12s ", g[i].screen, g[i].title);
     if (!g[i].valid) out.print("--");
@@ -1711,9 +1716,10 @@ void command(char *line, Print &out) {
                 "  reset <setting>|all      back to the default\n"
                 "  layout [show|keys|...]   the screens and what they show ('layout help')\n"
                 "  screen [<n>]             the screen shown, or show screen n\n"
+                "  wifi [on|off|...]        Wi-Fi stability test: state, password, measurements\n"
                 "  version | canconf [...] | restart");
   } else if (!strcmp(cmd, "version")) {
-    out.println("Aston Gauge " FW_VERSION_STR);
+    out.println("Aston Gauge " FW_VERSION_STR " (board: " BOARD_NAME ")");
   } else if (!strcmp(cmd, "status")) {
     print_status(out, a && !strcmp(a, "json"));
   } else if (!strcmp(cmd, "config") || (!strcmp(cmd, "set") && !a)) {
@@ -1751,6 +1757,8 @@ void command(char *line, Print &out) {
     }
   } else if (!strcmp(cmd, "canconf")) {
     cmd_canconf(a, rest, out);
+  } else if (!strcmp(cmd, "wifi")) {
+    cmd_wifi(a, rest, out);
   } else if (!strcmp(cmd, "restart")) {
     out.println("restarting");
     request_save();

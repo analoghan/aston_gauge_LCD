@@ -21,9 +21,26 @@ An automotive gauge display built on the ESP32-S3 with the LVGL graphics library
 - TCA9554PWR I2C GPIO expander (I2C on GPIO 15 SDA / 7 SCL) for the display reset and chip select, plus button inputs
 - CAN transceiver on GPIO 5 (TX) / GPIO 4 (RX), 500 kbps
 
+### Boards
+
+`GaugeBoard.h` holds everything that differs between boards.
+
+| Board | Build it with |
+|---|---|
+| Original (above) | ESP32S3 Dev Module, the settings under [Building](#building) |
+| Rev A (`hardware/gauge_s31`), ESP32-S31 module | ESP32S31 Dev Module, USB CDC On Boot: Enabled, Flash Size: 16MB, Partition Scheme: 16M Flash (3MB APP/9.9MB FATFS) |
+| Rev A, ESP32-S3-WROOM-1U-N16R8 module | Uncomment the `#define GAUGE_BOARD` line in `GaugeBoard.h`. ESP32S3 Dev Module, USB CDC On Boot: Enabled, PSRAM: OPI PSRAM, Flash Size: 16MB, the same partition scheme |
+
+Rev A has not been built yet: its firmware compiles, but has never run on hardware.
+
+- **Display:** on rev A the panel's SPI clock and data are also LCD_B0 and LCD_B1, so the SPI bus is released before the RGB peripheral starts.
+- **CAN driver:** the ESP32-S31 needs ESP-IDF's newer TWAI driver; `CANBus_Driver.cpp` makes both behave alike. Setting `CAN_NODE_DRIVER` to 1 in `CANBus_Driver.h` runs the newer one on an ESP32-S3, to try it on the original board.
+- **CAN2** (ESP32-S31 only) listens at 500 kbps and counts frames (`status`). Nothing decodes them yet: that goes in `can2_task()`.
+- **Updates over CAN:** a rev A image names its board (`ASTONGAUGE-HW:`), and a gauge on 1.4.0 or later refuses an image for another board. Older firmware doesn't check, so never send a rev A image to a gauge running it.
+
 ## Controls
 
-### Physical buttons (TCA9554 inputs)
+### Physical buttons (TCA9554 inputs; on rev A the solder holes NEXT, RESET, TRIP)
 
 | Pin | Function | Action |
 |-----|----------|--------|
@@ -217,11 +234,24 @@ The gauge answers the AstoCAN Config app (`github.com/analoghan/AstoCAN-Config`)
 
 **Switching back** (firmware 1.2.0): the app's **Switch to X…** starts the firmware in the other slot (the one before the last update), on trial and confirmed the same way.
 
+## Wi-Fi stability test (prototype)
+
+`WifiTest.h` checks whether the display and CAN stay clean with the radio on, before any configuration over Wi-Fi is built. Wi-Fi is off at every boot. It needs the module's antenna. From the console (USB or CAN):
+
+| Command | |
+|---|---|
+| `wifi on`, `wifi off` | Start or stop the gauge's own WPA2 network (2.4 GHz) |
+| `wifi` | The network, its password (made once per gauge), and the measurements with the radio off and on, side by side |
+| `wifi redraw on\|off` | Redraw the whole screen on every pass: the most display load, for a test without a running engine |
+| `wifi clear` | Start the measurements again |
+
+The page at `http://192.168.4.1/` is read-only: the same measurements, and a load test that downloads without stopping. Flicker and drift can't be measured by the gauge: watch the screen.
+
 ## Screen preview (sim/)
 
 `sim/` compiles this sketch, unchanged, to WebAssembly for the AstoCAN Config app's **gauge preview** (home page → *Gauge preview*, or *Preview screens* on a gauge's page): the real `setup()`, `loop()`, tasks, CAN decoding, screen table, colours, warnings, peak recall, cruise screen, odometer, fonts and images, on LVGL 9.6.1 with the same `lv_conf.h`, drawn into a 960×240 canvas. The page feeds it M1 frames made from sliders and switches (or the real gauge's live readings), presses the keypad (0x17C) and the P5–P7 buttons, plays scenarios, shows the update overlay, and runs the USB console.
 
-Only the hardware is replaced, by stand-ins in `sim/hw/`: display and backlight, TWAI, the I2C expander, NVS (kept in the page), FreeRTOS (each task is a fiber on a simulated clock, so the preview can pause and run faster) and `CanConf.h` (updates over CAN aren't simulated).
+Only the hardware is replaced, by stand-ins in `sim/hw/`: display and backlight, TWAI, the buttons, NVS (kept in the page), FreeRTOS (each task is a fiber on a simulated clock, so the preview can pause and run faster) and `CanConf.h` (updates over CAN aren't simulated).
 
 **Editing without the gauge, in the app:** AstoCAN Config's *Firmware editor* (home page) opens this folder, edits it with the preview beside it (rebuilt after every save, compiler errors linked to their lines), builds the real firmware with the Arduino IDE's compiler, and keeps the image to send to the gauge over CAN later, when it's on the bus. It needs the Arduino IDE (esp32 boards and the libraries this sketch uses) and Emscripten on that computer.
 
@@ -249,6 +279,7 @@ It opens the preview in your browser (the AstoCAN Config app's server, run from 
 |------|------|------|
 | `loop()` (Arduino) | 1 | LVGL (~60 Hz), display updates (10 Hz), buttons, icons, warnings |
 | `RX_CAN` | 0 | Receives and decodes CAN into the shared `signals[]` array |
+| `RX_CAN2` | 0 | ESP32-S31 only: receives and counts CAN2 frames |
 | `Init_CAN` | 1 | Starts the TWAI driver 5 s after boot (retrying every 5 s on failure), then exits |
 | `Odometer` | 0 | Integrates distance from speed |
 | `Save_NVS` | 0 | Writes the odometer, trips, and screen to flash |
@@ -281,9 +312,11 @@ All LVGL calls happen in the main loop. Other tasks hand off work through flags 
 ├── Screens.cpp/h                              # LVGL screen layout, styles, boot animation
 ├── CANBus_Driver.cpp/h                        # TWAI (CAN) setup
 ├── CanConf.h                                  # Configuration and firmware updates over CAN (AstoCAN protocol)
+├── WifiTest.h                                 # Wi-Fi stability test (prototype)
 ├── Layout.h                                   # The screen layout: screens, built-in values and CAN signals
 ├── Display_ST7701.cpp/h                       # ST7701 panel init and backlight
 ├── LVGL_Driver.cpp/h                          # LVGL display, draw buffers, flush
+├── GaugeBoard.cpp/h                           # Which board: pins, buttons, display reset and select
 ├── I2C_Driver.cpp/h                           # I2C helpers
 ├── TCA9554PWR.cpp/h                           # GPIO expander driver
 ├── aston_28.c, aston_48.c                     # Custom fonts (compiled; must stay in the sketch root)

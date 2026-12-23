@@ -14,6 +14,7 @@
 #include <Arduino.h>
 #include <Preferences.h>
 #include "driver/twai.h"
+#include "GaugeBoard.h"
 #include "LVGL_Driver.h"
 #include "lvgl_private.h"   // lv_draw_buf_handlers_t fields
 
@@ -231,18 +232,11 @@ esp_err_t twai_transmit(const twai_message_t *, TickType_t) { return ESP_OK; }
 esp_err_t twai_initiate_recovery(void) { return ESP_OK; }
 esp_err_t twai_start(void) { return ESP_OK; }
 
-// ---- I2C expander (TCA9554 P5-P8 buttons) ------------------------------------------------------------------------
-static uint8_t tca_inputs = 0xFF;   // pulled high; a button pulls its pin low
-void i2c_init(void) {}
-bool i2c_scan_address(uint8_t a) { return a == TCA9554_ADDRESS; }
-bool i2c_read(uint8_t a, uint8_t reg, uint8_t *d, uint32_t n) {
-  if (a != TCA9554_ADDRESS || !n) return false;
-  d[0] = reg == TCA9554_INPUT_REG ? tca_inputs : 0;
-  return true;
-}
-bool i2c_write(uint8_t, uint8_t, const uint8_t *, uint32_t) { return true; }
-void set_exio(uint8_t, uint8_t) {}
-void tca9554pwr_init(uint8_t) {}
+// ---- buttons (GaugeBoard.h) --------------------------------------------------------------------------------------
+static uint8_t buttons = 0;         // BTN_... bits held down
+void board_init() {}
+void board_ready() {}
+bool board_read_buttons(uint8_t *pressed) { *pressed = buttons; return true; }
 
 // ---- display ----------------------------------------------------------------------------------------------------
 static const int W = 960, H = 240;
@@ -345,8 +339,8 @@ EMSCRIPTEN_KEEPALIVE void sim_can_rx(uint32_t id, int ext, int len, uint32_t lo,
   rxq.push_back(m);
 }
 
-// TCA9554 inputs P5-P8 (bit 4 = P5 ... bit 7 = P8): 1 = pressed (pulls the pin low)
-EMSCRIPTEN_KEEPALIVE void sim_set_buttons(int pressed) { tca_inputs = (uint8_t)~((pressed & 0xF0)); }
+// Buttons, by the original board's TCA9554 inputs P5-P8 (bit 4 = P5 ... bit 7 = P8): 1 = pressed (pulls the pin low)
+EMSCRIPTEN_KEEPALIVE void sim_set_buttons(int pressed) { buttons = (uint8_t)pressed >> 4; }   // the page: P5-P8 = bits 4-7
 
 EMSCRIPTEN_KEEPALIVE void sim_set_ota(int active, int pct, int restarting) {
   cc_ota_active = active; cc_ota_pct = (uint8_t)pct; cc_ota_restarting = restarting;

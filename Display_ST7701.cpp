@@ -24,19 +24,19 @@ void st7701_write_data(uint8_t data) {
 }
 
 void st7701_cs_en(){
-  set_exio(EXIO_PIN3, Low);
+  board_lcd_select(true);
   delay(10);
 }
 
 void st7701_cs_dis(){
-  set_exio(EXIO_PIN3, High);
+  board_lcd_select(false);
   delay(10);
 }
 
 void st7701_reset(){
-  set_exio(EXIO_PIN1, Low);
+  board_lcd_reset(true);
   delay(10);
-  set_exio(EXIO_PIN1, High);
+  board_lcd_reset(false);
   delay(50);
 }
 
@@ -55,7 +55,7 @@ void st7701_init() {
     .command_bits = 1,
     .address_bits = 8,
     .mode = SPI_MODE0,
-    .clock_speed_hz = 40000000,
+    .clock_speed_hz = LCD_SPI_HZ,
     .spics_io_num = -1,                      
     .queue_size = 1,
   };
@@ -299,9 +299,16 @@ void st7701_init() {
   
   st7701_cs_dis();
 
+#if GAUGE_BOARD == GAUGE_BOARD_REV_A
+  // The SPI clock and data are also LCD_B0 and LCD_B1: give the pins back before the RGB peripheral takes them
+  spi_bus_remove_device(SPI_handle);
+  SPI_handle = NULL;
+  spi_bus_free(SPI2_HOST);
+#endif
+
   //  RGB
   esp_lcd_rgb_panel_config_t rgb_config = {
-    .clk_src = LCD_CLK_SRC_XTAL,
+    .clk_src = LCD_RGB_CLK_SRC,
     .timings =  {
       .pclk_hz = ESP_PANEL_LCD_RGB_TIMING_FREQ_HZ,
       .h_res = ESP_PANEL_LCD_WIDTH,

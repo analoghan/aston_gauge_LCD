@@ -126,7 +126,7 @@ static bool ccFrame(uint32_t id, const uint8_t *d, uint8_t n, uint32_t wait_ms =
   m.extd = 1; m.identifier = id; m.data_length_code = 8;
   memcpy(m.data, d, n);
   for (uint8_t i = n; i < 8; i++) m.data[i] = CC_PAD;
-  return twai_transmit(&m, pdMS_TO_TICKS(wait_ms)) == ESP_OK;
+  return can_transmit(&m, pdMS_TO_TICKS(wait_ms)) == ESP_OK;
 }
 
 static void ccSend(const char *buf, uint32_t len) {
@@ -231,27 +231,42 @@ static bool     ccOtaActive = false, ccOtaReady = false;
 static uint32_t ccOtaSize = 0, ccOtaWritten = 0, ccOtaLastMs = 0;
 static psa_hash_operation_t ccSha = PSA_HASH_OPERATION_INIT;
 static uint8_t  ccShaWant[32];
-static uint8_t  ccTagPos = 0, ccVerLen = 0;
-static bool     ccTagFound = false;
-static char     ccVer[16];
 static const char CC_TAG_PREFIX[] = "ASTONGAUGE-FW:AstonGauge:";
+static const char CC_HW_PREFIX[]  = "ASTONGAUGE-HW:";
 
 static inline uint32_t ccBe32(const char *p) {
   const uint8_t *u = (const uint8_t *)p;
   return ((uint32_t)u[0] << 24) | ((uint32_t)u[1] << 16) | ((uint32_t)u[2] << 8) | u[3];
 }
 
-static void ccTagScan(const uint8_t *d, size_t n) {
-  const uint8_t L = sizeof(CC_TAG_PREFIX) - 1;
-  for (size_t i = 0; i < n && !ccTagFound; i++) {
+// Finds a tag ("<prefix><text>:") in an image fed to it in pieces; ver is the text after the prefix.
+struct CcTag { uint8_t pos, len; bool found; char ver[16]; };
+static void ccTagFeed(CcTag &t, const uint8_t *d, size_t n, const char *prefix = CC_TAG_PREFIX) {
+  const uint8_t L = strlen(prefix);
+  for (size_t i = 0; i < n && !t.found; i++) {
     const char ch = (char)d[i];
-    if (ccTagPos < L) {
-      if (ch == CC_TAG_PREFIX[ccTagPos]) ccTagPos++;
-      else ccTagPos = (ch == CC_TAG_PREFIX[0]) ? 1 : 0;
-    } else if (ch == ':' && ccVerLen) { ccVer[ccVerLen] = 0; ccTagFound = true; }
-    else if (ccVerLen < sizeof(ccVer) - 1 && ((ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || (ch >= 'a' && ch <= 'z'))) ccVer[ccVerLen++] = ch;
-    else { ccTagPos = (ch == CC_TAG_PREFIX[0]) ? 1 : 0; ccVerLen = 0; }
+    if (t.pos < L) {
+      if (ch == prefix[t.pos]) t.pos++;
+      else t.pos = (ch == prefix[0]) ? 1 : 0;
+    } else if (ch == ':' && t.len) { t.ver[t.len] = 0; t.found = true; }
+    else if (t.len < sizeof(t.ver) - 1 && ((ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || (ch >= 'a' && ch <= 'z'))) t.ver[t.len++] = ch;
+    else { t.pos = (ch == prefix[0]) ? 1 : 0; t.len = 0; }
   }
+}
+
+static CcTag ccFwTag, ccHwTag;                     // of the image being received
+
+// The image is for this board: it names this one, or, on the original board, none (GaugeBoard.h).
+static bool ccHwMatches() {
+#if GAUGE_BOARD == GAUGE_BOARD_ORIGINAL
+  return !ccHwTag.found;
+#else
+  // Read from HW_TAG itself, through a volatile pointer: the linker drops the tag from the image if nothing uses it
+  const char *volatile tag = HW_TAG;
+  const char *id = tag + sizeof(CC_HW_PREFIX) - 1;
+  const size_t n = strlen(ccHwTag.ver);
+  return ccHwTag.found && !strncmp(id, ccHwTag.ver, n) && !strcmp(id + n, ":");
+#endif
 }
 
 // ---- the firmware in the other app slot ('U r') --------------------------------------------------------------------
@@ -259,21 +274,6 @@ static void ccTagScan(const uint8_t *d, size_t n) {
 // confirms it), so the app can go back (or forward again) without a file. Its version comes from its firmware tag,
 // found by a low-priority task at boot (reading through the flash cache: it never holds up CAN), and kept up to date
 // by the update steps. 'I' reports it as "otherFw" ("" when the slot holds nothing this device can start).
-struct CcTag { uint8_t pos, len; bool found; char ver[16]; };
-static void ccTagFeed(CcTag &t, const uint8_t *d, size_t n) {
-  const uint8_t L = sizeof(CC_TAG_PREFIX) - 1;
-  for (size_t i = 0; i < n && !t.found; i++) {
-    const char ch = (char)d[i];
-    if (t.pos < L) {
-      if (ch == CC_TAG_PREFIX[t.pos]) t.pos++;
-      else t.pos = (ch == CC_TAG_PREFIX[0]) ? 1 : 0;
-    } else if (ch == ':' && t.len) { t.ver[t.len] = 0; t.found = true; }
-    else if (t.len < sizeof(t.ver) - 1 && ((ch >= '0' && ch <= '9') || ch == '.' || ch == '-' || (ch >= 'a' && ch <= 'z'))) t.ver[t.len++] = ch;
-    else { t.pos = (ch == CC_TAG_PREFIX[0]) ? 1 : 0; t.len = 0; }
-  }
-}
-
-
 // The other slot holds an image the bootloader would start (not marked invalid or aborted).
 static bool ccOtherBootable(const esp_partition_t *p) {
   esp_app_desc_t desc;
@@ -348,7 +348,7 @@ static void ccUpdate() {
     }
     memcpy(ccShaWant, ccRx + 6, 32);
     ccOtaActive = true; ccOtaSize = size; ccOtaWritten = 0; ccOtaLastMs = millis();
-    ccTagPos = 0; ccVerLen = 0; ccTagFound = false;
+    ccFwTag = {}; ccHwTag = {};
     ccOtherSet("");                                // being overwritten
     cc_ota_pct = 0; cc_ota_active = true;
     Serial.printf("[can] firmware update, %lu bytes\n", (unsigned long)size);
@@ -364,9 +364,10 @@ static void ccUpdate() {
     if (esp_rom_crc32_le(0, d, n) != crc) { snprintf(r, rn, "U{\"ok\":0,\"at\":%lu,\"msg\":\"block checksum mismatch\"}", (unsigned long)ccOtaWritten); ccSend(r, strlen(r)); return; }
     if (ccOtaWritten + n > ccOtaSize) { ccOtaAbort(); ccSendText('E', "more data than announced"); return; }
     const esp_err_t we = esp_ota_write(ccOtaHandle, d, n);
-    if (we != ESP_OK) { ccOtaAbort(); ccSendText('E', we == ESP_ERR_OTA_VALIDATE_FAILED ? "not a valid ESP32-S3 firmware image" : "flash write failed"); return; }
+    if (we != ESP_OK) { ccOtaAbort(); ccSendText('E', we == ESP_ERR_OTA_VALIDATE_FAILED ? "not a valid firmware image for this chip" : "flash write failed"); return; }
     psa_hash_update(&ccSha, d, n);
-    ccTagScan(d, n);
+    ccTagFeed(ccFwTag, d, n);
+    ccTagFeed(ccHwTag, d, n, CC_HW_PREFIX);
     ccOtaWritten += n; ccOtaLastMs = millis();
     cc_ota_pct = (uint8_t)((uint64_t)ccOtaWritten * 100 / ccOtaSize);
     snprintf(r, rn, "U{\"ok\":1,\"at\":%lu}", (unsigned long)ccOtaWritten);
@@ -377,15 +378,16 @@ static void ccUpdate() {
     uint8_t got[32]; size_t gl = 0;
     const bool shaOk = psa_hash_finish(&ccSha, got, sizeof(got), &gl) == PSA_SUCCESS && gl == 32 && !memcmp(got, ccShaWant, 32);
     if (!shaOk) { ccOtaAbort(); ccSendText('E', "SHA-256 mismatch: the image arrived damaged"); return; }
-    if (!ccTagFound) { ccOtaAbort(); ccSendText('E', "not Aston Gauge firmware (no ASTONGAUGE-FW:AstonGauge tag)"); return; }
+    if (!ccFwTag.found) { ccOtaAbort(); ccSendText('E', "not Aston Gauge firmware (no ASTONGAUGE-FW:AstonGauge tag)"); return; }
+    if (!ccHwMatches()) { ccOtaAbort(); ccSendText('E', "this firmware is for a different gauge board (this one: " BOARD_NAME ")"); return; }
     ccOtaActive = false;
     const esp_err_t e = esp_ota_end(ccOtaHandle);
     cc_ota_active = false;
-    if (e != ESP_OK) { ccSendText('E', e == ESP_ERR_OTA_VALIDATE_FAILED ? "not a valid ESP32-S3 firmware image" : "could not finish the update"); return; }
+    if (e != ESP_OK) { ccSendText('E', e == ESP_ERR_OTA_VALIDATE_FAILED ? "not a valid firmware image for this chip" : "could not finish the update"); return; }
     if (esp_ota_set_boot_partition(ccOtaPart) != ESP_OK) { ccSendText('E', "could not select the new firmware"); return; }
     ccOtaReady = true;
-    ccOtherSet(ccVer);
-    snprintf(r, rn, "U{\"ok\":1,\"ready\":1,\"version\":\"%s\"}", ccVer);
+    ccOtherSet(ccFwTag.ver);
+    snprintf(r, rn, "U{\"ok\":1,\"ready\":1,\"version\":\"%s\"}", ccFwTag.ver);
     ccSend(r, strlen(r));
   } else if (op == 'a') {
     if (!ccOtaReady) { ccSendText('E', "no verified update to start"); return; }
