@@ -20,9 +20,11 @@ JP1 / JP2: bridge only if the gauge is at the end of CAN1 / CAN2 (120 ohm). S1 =
 1. J2 pin order was checked against Adafruit's Qualia S3 RGB666 board file (used with this panel, Adafruit 5799): with the cable slot facing you and
    contacts down, panel pin 1 is on the right on both boards, and all 40 positions agree. J2 pad 1 takes panel pin 40. Still try the real tail on a 1:1 print:
    its contacts must face the PCB once it is folded back.
-2. Check every part's rotation in JLC's placement preview, above all U1, U2, U4, U5, U6, J1, J2, J3. The corrections in `bom_cpl.py` are unconfirmed.
-3. Check the S31 land pattern against the current datasheet (this used preliminary v0.5).
-4. Confirm the DuraClik crimp terminal for the housing with Molex's drawing.
+2. JLC rotations and centres were checked pad by pad against JLC/EasyEDA's own footprints on 2026-12-23 (67 of 68 parts; U3 has no JLC footprint to compare).
+   Still look at the placement preview: U3's pin 1 must be top left with J1 at the top, and J3's opening must face the board edge.
+3. U3's land pattern matches datasheet v0.5 (preliminary, still the current one on 2026-12-23). Check for a newer version when ordering.
+   U3 must be the **1U**. The WROOM-1 (on-module antenna) is 5 mm longer and hits the power supply.
+4. J1's housing 502351-0600 takes Molex 560085 terminals, 26 to 22 AWG, per Farnell's listing.
 
 ## Firmware
 The gauge firmware (repository root) builds for this board: see "Boards" in the main README. It includes `gauge_pins.h` from here. Untested on hardware.
