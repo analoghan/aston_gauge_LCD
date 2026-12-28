@@ -10,7 +10,7 @@
 
 // Firmware version. The tag lets an updater check that an image is gauge firmware and read its version
 // (AstoCAN Config app, over CAN: CanConf.h).
-#define FW_VERSION_STR "1.5.0-dev4"
+#define FW_VERSION_STR "1.6.0-dev1"
 extern "C" __attribute__((used)) const char FW_TAG[] = "ASTONGAUGE-FW:AstonGauge:" FW_VERSION_STR ":";
 #if GAUGE_BOARD != GAUGE_BOARD_ORIGINAL
 extern "C" __attribute__((used)) const char HW_TAG[] = "ASTONGAUGE-HW:" BOARD_HW_ID ":";   // which board it's for (CanConf.h)
@@ -336,7 +336,7 @@ bool screen_redraw_pending = false;
 
 #include "CanConf.h"  // Configuration and firmware updates over CAN (needs FW_VERSION_STR above)
 #include "WifiTest.h" // Wi-Fi stability test (prototype): the radio, its measurements
-#include "Bridge.h"   // Wi-Fi to CAN bridge, listen only; the Wi-Fi's remembered on/off
+#include "Bridge.h"   // Wi-Fi to CAN bridge, for the AstoCAN Config app; the Wi-Fi's remembered on/off
 
 // New firmware starts unconfirmed: it confirms itself after 10 s of running, or, after an update over CAN,
 // when the app confirms it (CanConf.h). A crash or a restart before that and the bootloader goes back to the
@@ -1838,7 +1838,7 @@ void command(char *line, Print &out) {
                 "  layout [show|keys|...]   the screens and what they show ('layout help')\n"
                 "  screen [<n>]             the screen shown, or show screen n\n"
                 "  wifi [on|off|...]        Wi-Fi (remembered): state, password, measurements\n"
-                "  bridge                   the CAN bus over Wi-Fi, listen only: on with the Wi-Fi\n"
+                "  bridge                   the app's connection over Wi-Fi: on with the Wi-Fi\n"
                 "  version | canconf [...] | restart");
   } else if (!strcmp(cmd, "version")) {
     out.println("Aston Gauge " FW_VERSION_STR " (board: " BOARD_NAME ")");

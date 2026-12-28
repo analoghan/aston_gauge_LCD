@@ -44,7 +44,7 @@ Rev A has not been built yet: its firmware compiles, but has never run on hardwa
 
 | Pin | Function | Action |
 |-----|----------|--------|
-| P5  | Screen change | Next screen. Held 5 s: the [Wi-Fi](#wi-fi-to-can-bridge-stage-1-listen-only) on or off |
+| P5  | Screen change | Next screen. Held 5 s: the [Wi-Fi](#wi-fi-to-can-bridge) on or off |
 | P6  | Trip reset | Reset the trip meter currently shown |
 | P7  | Trip switch | Toggle between Trip 1 and Trip 2 |
 | P8  | Reserved | Not used |
@@ -250,9 +250,17 @@ The gauge answers the AstoCAN Config app (`github.com/analoghan/AstoCAN-Config`)
 
 The page at `http://192.168.4.1/` is read-only: the same measurements, and a load test that downloads without stopping. Flicker and drift can't be measured by the gauge: watch the screen.
 
-## Wi-Fi to CAN bridge (stage 1, listen only)
+## Wi-Fi to CAN bridge
 
-`Bridge.h` streams every frame on the gauge's CAN bus over its Wi-Fi to one computer. Nothing sent over Wi-Fi reaches the CAN bus: the protocol, described at the top of the file, has no message for it. The computer proves it knows the gauge's Wi-Fi password, and the gauge proves it too.
+`Bridge.h` lets the AstoCAN Config app work without a USB-CAN adapter, through the gauge's Wi-Fi: listen to the CAN bus, find the car's AstoCAN devices, and read and change their settings. Firmware updates still need the adapter.
+
+What keeps it safe:
+
+- The computer never sends CAN frames and can't choose a CAN ID. It hands the gauge a whole request for one device, and the gauge makes the frames: only AstoCAN requests and their wake-up frame can come out.
+- Nothing is sent while the car moves (1 mph or more, from the car's own speed on the bus). Listening still works.
+- The computer and the gauge both prove that they know the gauge's Wi-Fi password, and every request carries a check value, so it can't be changed, repeated or slipped in by another device.
+
+The protocol is described at the top of the file.
 
 It is on whenever the gauge's Wi-Fi is on. **Hold the Next button (P5) for 5 seconds** to turn the Wi-Fi on or off (`wifi on` and `wifi off` on the console do the same). The gauge remembers it after a restart. The Wi-Fi logo to the left of the trip shows that it's on; no logo means off.
 
@@ -260,7 +268,7 @@ When the button turns it on, the left gauge shows the network and its password f
 
 If the last start ended in a crash, the Wi-Fi stays off for the next one, so a fault in it can't restart the gauge over and over. The saved choice is used again at the start after that.
 
-On the computer, joined to the gauge's network, from the AstoCAN Config folder: `cd app && python3 -m astocan listen --wifi`.
+On the computer, joined to the gauge's network, choose *Gauge Wi-Fi* in the app, or from the AstoCAN Config folder: `cd app && python3 -m astocan scan --wifi` (also `info`, `cmd`, `monitor` and `listen`).
 
 ## Screen preview (sim/)
 

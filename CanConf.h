@@ -132,8 +132,30 @@ static bool ccFrame(uint32_t id, const uint8_t *d, uint8_t n, uint32_t wait_ms =
   return true;
 }
 
+// A request from the Wi-Fi bridge for the gauge itself: cc_task runs it like one from the bus, and its response goes
+// to the bridge's buffer instead of the bus.
+enum : uint8_t { CC_LOCAL_NONE, CC_LOCAL_WAITING, CC_LOCAL_RUNNING, CC_LOCAL_DONE };
+static volatile uint8_t ccLocalStep = CC_LOCAL_NONE;
+static const uint8_t *ccLocalReq = nullptr;
+static char     *ccLocalOut = nullptr;
+static uint32_t  ccLocalReqLen = 0, ccLocalMax = 0, ccLocalLen = 0;
+static portMUX_TYPE ccLocalMux = portMUX_INITIALIZER_UNLOCKED;
+
+static bool ccLocalMove(uint8_t from, uint8_t to) {
+  portENTER_CRITICAL(&ccLocalMux);
+  const bool ok = ccLocalStep == from;
+  if (ok) ccLocalStep = to;
+  portEXIT_CRITICAL(&ccLocalMux);
+  return ok;
+}
+
 static void ccSend(const char *buf, uint32_t len) {
   ccResp++;
+  if (ccLocalStep == CC_LOCAL_RUNNING) {
+    ccLocalLen = len < ccLocalMax ? len : ccLocalMax;
+    memcpy(ccLocalOut, buf, ccLocalLen);
+    return;
+  }
   ccTxBusy = false;
   if (len <= 7) {
     uint8_t d[8] = { (uint8_t)len };
@@ -439,6 +461,30 @@ static void ccDispatch() {
   ccErr++; ccSendText('E', "unknown service");
 }
 
+// The bridge's side. req and out must stay valid until it's done or cancelled. False: the last one still runs.
+bool cc_local_start(const uint8_t *req, uint32_t n, char *out, uint32_t max) {
+  if (n > sizeof(ccRx)) return false;
+  ccLocalMove(CC_LOCAL_DONE, CC_LOCAL_NONE);       // one nobody waited for
+  if (ccLocalStep != CC_LOCAL_NONE) return false;
+  ccLocalReq = req; ccLocalReqLen = n; ccLocalOut = out; ccLocalMax = max; ccLocalLen = 0;
+  return ccLocalMove(CC_LOCAL_NONE, CC_LOCAL_WAITING);
+}
+bool cc_local_done(uint32_t *n) {
+  if (ccLocalStep != CC_LOCAL_DONE) return false;
+  *n = ccLocalLen;
+  return ccLocalMove(CC_LOCAL_DONE, CC_LOCAL_NONE);
+}
+bool cc_local_cancel() { return ccLocalMove(CC_LOCAL_WAITING, CC_LOCAL_NONE); }
+
+// cc_task: between requests from the bus
+static void ccLocalService() {
+  if (ccRxBusy || ccTxBusy || !ccLocalMove(CC_LOCAL_WAITING, CC_LOCAL_RUNNING)) return;
+  memcpy(ccRx, ccLocalReq, ccLocalReqLen);
+  ccRxLen = ccLocalReqLen;
+  ccDispatch();
+  ccLocalMove(CC_LOCAL_RUNNING, CC_LOCAL_DONE);
+}
+
 static uint32_t ccHereDueMs = 0;
 static bool     ccHereDue = false;
 
@@ -509,6 +555,7 @@ void cc_task(void *arg) {
     }
     if (ccRxBusy && now - ccRxMs > CC_TIMEOUT_MS) { ccRxBusy = false; ccErr++; }
     ccTxService();
+    ccLocalService();
   }
 }
 
