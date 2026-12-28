@@ -10,7 +10,7 @@
 
 // Firmware version. The tag lets an updater check that an image is gauge firmware and read its version
 // (AstoCAN Config app, over CAN: CanConf.h).
-#define FW_VERSION_STR "1.4.0-dev3"
+#define FW_VERSION_STR "1.5.0-dev4"
 extern "C" __attribute__((used)) const char FW_TAG[] = "ASTONGAUGE-FW:AstonGauge:" FW_VERSION_STR ":";
 #if GAUGE_BOARD != GAUGE_BOARD_ORIGINAL
 extern "C" __attribute__((used)) const char HW_TAG[] = "ASTONGAUGE-HW:" BOARD_HW_ID ":";   // which board it's for (CanConf.h)
@@ -36,6 +36,7 @@ volatile uint32_t can_rx_total = 0, can_overflows = 0, can_bus_errors = 0;   // 
 // Buttons (GaugeBoard.h)
 uint8_t buttons_last = 0;           // BTN_... bits held down at the last check
 unsigned long last_button_check = 0;
+#define BRIDGE_HOLD_MS 5000         // Hold Next this long: the Wi-Fi on or off
 #define BUTTON_CHECK_INTERVAL_MS 50
 
 // Status Icon Control
@@ -334,7 +335,8 @@ uint8_t current_trip_display = 1; // 1 or 2, always starts at 1
 bool screen_redraw_pending = false;
 
 #include "CanConf.h"  // Configuration and firmware updates over CAN (needs FW_VERSION_STR above)
-#include "WifiTest.h" // Wi-Fi stability test (prototype): off until the console's "wifi on"
+#include "WifiTest.h" // Wi-Fi stability test (prototype): the radio, its measurements
+#include "Bridge.h"   // Wi-Fi to CAN bridge, listen only; the Wi-Fi's remembered on/off
 
 // New firmware starts unconfirmed: it confirms itself after 10 s of running, or, after an update over CAN,
 // when the app confirms it (CanConf.h). A crash or a restart before that and the bootloader goes back to the
@@ -703,6 +705,7 @@ void receive_can_task(void *arg) {
     if (err == ESP_OK) {
       msg_count++;
       can_rx_total++;
+      bridge_frame(message);
       if (cc_from_rx(message)) continue;  // AstoCAN configuration frame (29-bit, prefix 0x1FFA): CanConf task
       unsigned long now_msg = millis(); // Capture time once, outside any critical section
       last_can_message_time = now_msg;
@@ -1301,6 +1304,10 @@ void update_status_icons() {
     }
   }
   set_icon_visible(peak_recall_img, show_peak_recall, peak_recall_shown);
+
+  // Not in the startup icon check: no logo always means no Wi-Fi
+  static int8_t wifi_shown = -1;
+  set_icon_visible(wifi_icon, bridge_on() && bridge_wifi() == BR_WIFI_ON, wifi_shown);
 }
 
 // Diagnostics: print LVGL pool and internal heap usage every MEM_REPORT_MS (0 = off).
@@ -1364,7 +1371,21 @@ void loop(void) {
       const uint8_t hit = pressed & ~buttons_last;
       buttons_last = pressed;
       if (hit) Serial.printf("Button press: 0x%X\n", hit);
-      if ((hit & BTN_NEXT_SCREEN) && !warn_dismiss()) change_screen(+1);
+      // Next: a press changes the screen (or puts the Wi-Fi box away); held BRIDGE_HOLD_MS it turns the Wi-Fi bridge
+      // on or off, and goes back to the screen the press left
+      static unsigned long next_since = 0;
+      static uint8_t next_from = 0;
+      static bool next_held = false;
+      if (hit & BTN_NEXT_SCREEN) {
+        next_since = now;
+        next_from = current_screen_mode;
+        next_held = false;
+        if (!bridge_box_dismiss() && !warn_dismiss()) change_screen(+1);
+      } else if ((pressed & BTN_NEXT_SCREEN) && next_since && !next_held && now - next_since >= BRIDGE_HOLD_MS) {
+        next_held = true;
+        if (current_screen_mode != next_from && screen_available(next_from)) show_screen(next_from);
+        bridge_button();
+      }
       if (hit & BTN_TRIP_RESET) reset_current_trip();
       if (hit & BTN_TRIP_SWITCH) switch_trip_display();
     }
@@ -1391,6 +1412,10 @@ void loop(void) {
 
   // "Updating firmware" over everything while an update arrives over CAN
   update_ota_overlay();
+
+  // The Wi-Fi as it was at the last power-off, then its box after the button
+  start_saved_wifi();
+  update_bridge_overlay();
 
   // USB console: the same commands as over CAN
   serial_console();
@@ -1554,8 +1579,8 @@ void update_ota_overlay() {
   if (want == shown) return;
   if (!box) {
     box = lv_obj_create(lv_layer_top());
-    lv_obj_set_size(box, 620, 120);
-    lv_obj_center(box);
+    lv_obj_set_size(box, 348, 238);           // Over the left gauge (the bezel hides the middle)
+    lv_obj_set_pos(box, 0, 2);
     lv_obj_set_style_bg_color(box, COLOR_BLACK, 0);
     lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(box, COLOR_WHITE, 0);
@@ -1565,6 +1590,8 @@ void update_ota_overlay() {
     label = lv_label_create(box);
     lv_obj_set_style_text_color(label, COLOR_WHITE, 0);
     lv_obj_set_style_text_font(label, &aston_28, 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(label, 12, 0);
     lv_obj_center(label);
   }
   if (want < 0) {
@@ -1572,7 +1599,7 @@ void update_ota_overlay() {
   } else {
     char text[40];
     if (want > 100) snprintf(text, sizeof(text), "Restarting...");
-    else snprintf(text, sizeof(text), "Updating firmware  %d%%", want);
+    else snprintf(text, sizeof(text), "Updating firmware\n%d%%", want);
     lv_label_set_text(label, text);
     lv_obj_center(label);
     lv_obj_clear_flag(box, LV_OBJ_FLAG_HIDDEN);
@@ -1581,12 +1608,102 @@ void update_ota_overlay() {
 }
 
 // ============================================================================
+// WI-FI BUTTON AND BOX
+// ============================================================================
+// Main loop only (LVGL). The box shows after the button; the network and password never while driving.
+
+#define BRIDGE_BOX_MS 120000               // Time to type the password; it also goes when a computer connects
+#define BRIDGE_NOTE_MS 3000
+static unsigned long bridge_box_until = 0; // 0 = no box
+static const char *bridge_note = NULL;     // A short message instead of the network and password
+
+static void bridge_show(const char *note, unsigned long ms) {
+  bridge_note = note;
+  bridge_box_until = millis() + ms;
+  if (!bridge_box_until) bridge_box_until = 1;
+}
+
+static bool car_moving() { return current_speed_x10 >= 10; }   // 1 mph
+
+bool bridge_box_dismiss() {
+  if (!bridge_box_until) return false;
+  bridge_box_until = 0;
+  return true;
+}
+
+// The button was held.
+void bridge_button() {
+  if (cc_ota_active || cc_ota_restarting) return;
+  char on[] = "bridge on", off[] = "bridge off";
+  if (bridge_on()) {
+    run_command(off, Serial);
+    bridge_show("Wi-Fi off", BRIDGE_NOTE_MS);
+  } else {
+    run_command(on, Serial);
+    if (bridge_on() && car_moving()) bridge_show("Wi-Fi turning on", BRIDGE_NOTE_MS);
+    else if (bridge_on()) bridge_show(NULL, BRIDGE_BOX_MS);
+    else bridge_show("Wi-Fi could not start", BRIDGE_NOTE_MS);
+  }
+}
+
+// Once, a moment after the main screen comes up, so the radio doesn't compete with the boot animation.
+void start_saved_wifi() {
+  static bool done = false;
+  if (done || !main_screen_loaded_time || millis() - main_screen_loaded_time < 2000) return;
+  done = true;
+  char on[] = "bridge on";
+  if (!bridge_on() && bridge_start_saved()) run_command(on, Serial);
+}
+
+void update_bridge_overlay() {
+  static lv_obj_t *box = NULL, *label = NULL;
+  static char shown[128] = "";
+
+  if (bridge_box_until && !bridge_note) {
+    if (bridge_wifi() == BR_WIFI_FAILED) bridge_show("Wi-Fi could not start", BRIDGE_NOTE_MS);
+    else if (car_moving() || !bridge_on()) bridge_box_until = 0;
+    else if (bridge_connected()) bridge_show("Computer connected", BRIDGE_NOTE_MS);
+  }
+  if (bridge_box_until && (int32_t)(millis() - bridge_box_until) >= 0) bridge_box_until = 0;
+
+  char text[sizeof(shown)] = "";
+  if (bridge_box_until) {
+    if (bridge_note) strlcpy(text, bridge_note, sizeof(text));
+    else if (bridge_wifi() != BR_WIFI_ON) strlcpy(text, "Wi-Fi starting...", sizeof(text));
+    else snprintf(text, sizeof(text), "Wi-Fi on\n%s\nPassword\n%s", bridge_network(), bridge_password());
+  }
+  if (!strcmp(text, shown)) return;
+  strlcpy(shown, text, sizeof(shown));
+  if (!box) {
+    box = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(box, 348, 238);           // Over the left gauge (the bezel hides the middle)
+    lv_obj_set_pos(box, 0, 2);
+    lv_obj_set_style_bg_color(box, COLOR_BLACK, 0);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(box, COLOR_WHITE, 0);
+    lv_obj_set_style_border_width(box, 2, 0);
+    lv_obj_set_style_radius(box, 12, 0);
+    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+    label = lv_label_create(box);
+    lv_obj_set_style_text_color(label, COLOR_WHITE, 0);
+    lv_obj_set_style_text_font(label, &aston_28, 0);
+    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(label, 12, 0);
+  }
+  if (!text[0]) { lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN); return; }
+  lv_label_set_text(label, text);
+  lv_obj_center(label);
+  lv_obj_move_foreground(box);
+  lv_obj_clear_flag(box, LV_OBJ_FLAG_HIDDEN);
+}
+
+// ============================================================================
 // CONSOLE (USB serial and CAN)
 // ============================================================================
 
 // Commands, one per line. Over CAN the AstoCAN Config app sends the same lines (CanConf.h: run_command()).
 //   help | version | status [json] | config [json] | set [<setting> <value>] | reset <setting>|all
-//   layout [...] (Layout.h) | screen [<n>] | canconf [...] | wifi [...] (WifiTest.h) | restart
+//   layout [...] (Layout.h) | screen [<n>] | canconf [...] | wifi [...] (WifiTest.h) | bridge [...] (Bridge.h) | restart
 
 static void print_value(Print &out, float v, uint8_t decimals) {
   if (decimals) out.printf("%.*f", decimals, v); else out.printf("%d", (int)lroundf(v));
@@ -1720,7 +1837,8 @@ void command(char *line, Print &out) {
                 "  reset <setting>|all      back to the default\n"
                 "  layout [show|keys|...]   the screens and what they show ('layout help')\n"
                 "  screen [<n>]             the screen shown, or show screen n\n"
-                "  wifi [on|off|...]        Wi-Fi stability test: state, password, measurements\n"
+                "  wifi [on|off|...]        Wi-Fi (remembered): state, password, measurements\n"
+                "  bridge                   the CAN bus over Wi-Fi, listen only: on with the Wi-Fi\n"
                 "  version | canconf [...] | restart");
   } else if (!strcmp(cmd, "version")) {
     out.println("Aston Gauge " FW_VERSION_STR " (board: " BOARD_NAME ")");
@@ -1762,7 +1880,11 @@ void command(char *line, Print &out) {
   } else if (!strcmp(cmd, "canconf")) {
     cmd_canconf(a, rest, out);
   } else if (!strcmp(cmd, "wifi")) {
-    cmd_wifi(a, rest, out);
+    // One switch for the Wi-Fi and the bridge, remembered (Bridge.h)
+    if (a && (!strcmp(a, "on") || !strcmp(a, "off"))) cmd_bridge(a, rest, out);
+    else cmd_wifi(a, rest, out);
+  } else if (!strcmp(cmd, "bridge")) {
+    cmd_bridge(a, rest, out);
   } else if (!strcmp(cmd, "restart")) {
     out.println("restarting");
     request_save();

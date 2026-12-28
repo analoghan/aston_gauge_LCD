@@ -31,6 +31,7 @@ lv_obj_t *launch_img = NULL;
 lv_obj_t *exhaust_bypass_img = NULL;
 lv_obj_t *two_step_img = NULL;
 lv_obj_t *peak_recall_img = NULL;
+lv_obj_t *wifi_icon = NULL;
 
 // ECU Warning labels (one per gauge half)
 lv_obj_t *warning_label_left = NULL;
@@ -216,6 +217,14 @@ void main_scr_init(void) {
   lv_label_set_text(trip_value, "00000.0");
   lv_obj_set_pos(trip_value, 782, 205);
   lv_obj_add_style(trip_value, &style_label_title, 0);
+
+  // Wi-Fi logo, left of the trip, under the right title. Hidden until the Wi-Fi is on
+  wifi_icon = lv_label_create(main_scr);
+  lv_label_set_text_static(wifi_icon, LV_SYMBOL_WIFI);
+  lv_obj_set_pos(wifi_icon, 612, 203);
+  lv_obj_set_style_text_font(wifi_icon, &lv_font_montserrat_28, 0);
+  lv_obj_set_style_text_color(wifi_icon, lv_color_make(255, 255, 255), 0);
+  lv_obj_add_flag(wifi_icon, LV_OBJ_FLAG_HIDDEN);
 
   // ECU Warning labels - between the data value (y=110) and odometer/trip (y=205)
   warning_label_left = lv_label_create(main_scr);

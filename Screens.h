@@ -21,6 +21,7 @@ extern lv_obj_t *launch_img;
 extern lv_obj_t *exhaust_bypass_img;
 extern lv_obj_t *two_step_img;
 extern lv_obj_t *peak_recall_img;
+extern lv_obj_t *wifi_icon;    // Shown while the Wi-Fi is on
 extern lv_obj_t *warning_label_left;
 extern lv_obj_t *warning_label_right;
 extern lv_obj_t *left_gauge_container;

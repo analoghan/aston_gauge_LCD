@@ -2,8 +2,8 @@
 // Wi-Fi stability test (prototype)
 // ---------------------------------------------------------------------------
 // Answers one question: does the display stay clean, and CAN complete, with the radio on?
-// 'wifi on' starts a WPA2 access point with a read-only status page; it is off at every boot, and
-// nothing here runs (no task, no radio) until the first 'wifi on'.
+// 'wifi on' starts a WPA2 access point with a read-only status page; nothing
+// here runs (no task, no radio) until the first 'wifi on'. Bridge.h remembers on or off and starts it at boot.
 //
 // The gauge keeps two sets of measurements, radio off and radio on, so 'wifi' shows them side by side.
 //

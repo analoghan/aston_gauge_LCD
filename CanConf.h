@@ -29,6 +29,7 @@ void command(char *line, Print &out);              // the .ino: the console comm
 extern "C" const char FW_TAG[];
 extern volatile bool can_initiated;
 void request_save();
+void bridge_frame(const twai_message_t &m);        // Bridge.h: the frames for a computer listening over Wi-Fi
 
 static const uint8_t  CC_PROTO      = 1;
 static const uint8_t  CC_TYPE       = 3;          // 1 CANisolator, 2 Aston CAN BCM, 3 gauge (dash)
@@ -126,7 +127,9 @@ static bool ccFrame(uint32_t id, const uint8_t *d, uint8_t n, uint32_t wait_ms =
   m.extd = 1; m.identifier = id; m.data_length_code = 8;
   memcpy(m.data, d, n);
   for (uint8_t i = n; i < 8; i++) m.data[i] = CC_PAD;
-  return can_transmit(&m, pdMS_TO_TICKS(wait_ms)) == ESP_OK;
+  if (can_transmit(&m, pdMS_TO_TICKS(wait_ms)) != ESP_OK) return false;
+  bridge_frame(m);
+  return true;
 }
 
 static void ccSend(const char *buf, uint32_t len) {
