@@ -57,7 +57,8 @@
 // Refresh rate = pclk / ((360+48) * (960+48)) = pclk / 411264:
 //   12 MHz = 29 Hz, 18 MHz = 44 Hz, 21 MHz = 51 Hz, 24 MHz = 58 Hz.
 // Higher needs more PSRAM bandwidth. If the image drifts, tears or shows noise, step back down.
-#define ESP_PANEL_LCD_RGB_TIMING_FREQ_HZ          (18 * 1000 * 1000)   // 24 MHz tested: board failed to boot/display
+// Tested on the original board (2026-12-28): with Wi-Fi traffic the picture jumps at 18, 16 and 14 MHz, and is steady at 12.
+#define ESP_PANEL_LCD_RGB_TIMING_FREQ_HZ          (12 * 1000 * 1000)   // 18 is steady without Wi-Fi; 24 failed to boot/display
 #define ESP_PANEL_LCD_RGB_BOUNCE_BUF_SIZE         (3600)               // 360 * 10; 360*960 / 3600 = 96 (must be even)
 #endif
 
@@ -127,6 +128,14 @@ extern esp_lcd_panel_handle_t panel_handle;
 void st7701_init();
 
 void lcd_init();
+// Display timing against memory traffic (Wi-Fi test, WifiTest.h). A slower pixel clock and more bounce lines both give
+// the display's refills from PSRAM more time.
+#define LCD_PCLK_MIN_MHZ  10
+#define LCD_PCLK_MAX_MHZ  18
+bool lcd_set_pclk_mhz(uint32_t mhz);       // from the next refresh, until the restart
+uint32_t lcd_pclk_mhz();
+bool lcd_save_bounce_lines(uint32_t lines); // 10, 15 or 20: kept in flash, used from the next start
+uint32_t lcd_bounce_lines();               // in use now
 void lcd_add_window(uint16_t Xstart, uint16_t Xend, uint16_t Ystart, uint16_t Yend, uint8_t *color);
 
 // backlight

@@ -10,7 +10,7 @@
 
 // Firmware version. The tag lets an updater check that an image is gauge firmware and read its version
 // (AstoCAN Config app, over CAN: CanConf.h).
-#define FW_VERSION_STR "1.4.0-dev1"
+#define FW_VERSION_STR "1.4.0-dev3"
 extern "C" __attribute__((used)) const char FW_TAG[] = "ASTONGAUGE-FW:AstonGauge:" FW_VERSION_STR ":";
 #if GAUGE_BOARD != GAUGE_BOARD_ORIGINAL
 extern "C" __attribute__((used)) const char HW_TAG[] = "ASTONGAUGE-HW:" BOARD_HW_ID ":";   // which board it's for (CanConf.h)
@@ -1237,15 +1237,19 @@ void update_ecu_warnings() {
 
 // Dim the backlight while the headlights are on (0x6F1 Headlamp_Dip_On).
 // Falls back to day brightness if the BCM goes quiet, so a lost message can't leave the gauge dim.
+// Off while an update is written: the display can't read its picture during flash writes and would show garbage.
 void update_backlight() {
   static int8_t last_night = -1; // -1 = not set yet (setup() already set day brightness)
+  static bool last_dark = false;
+  const bool dark = cc_ota_active;
 
   unsigned long seen = last_lighting_time;
   bool night = headlights_on && seen != 0 && (millis() - seen < LIGHTING_TIMEOUT_MS);
-  if (last_night == (int8_t)night && !backlight_dirty) return;
+  if (last_night == (int8_t)night && dark == last_dark && !backlight_dirty) return;
+  last_dark = dark;
   backlight_dirty = false;
 
-  uint8_t pct = (uint8_t)(night ? cfg.bl_night : cfg.bl_day);
+  uint8_t pct = dark ? 0 : (uint8_t)(night ? cfg.bl_night : cfg.bl_day);
   set_backlight(pct);
   backlight_pct = pct;
   if (last_night != -1 && last_night != (int8_t)night) Serial.printf("Headlights %s, backlight %d%%\n", night ? "on" : "off", pct);

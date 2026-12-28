@@ -228,7 +228,7 @@ w b=fuel_psi below=35 go=1 alert=0
 
 ## Firmware updates over CAN
 
-The gauge answers the AstoCAN Config app (`github.com/analoghan/AstoCAN-Config`) on the chassis bus as device type 3, "Aston Gauge" (`CanConf.h`, same protocol and update steps as the Aston CAN BCM and the CANisolator). In the app, **Update firmware…** on the gauge's card sends a new image: it is written to the other app slot while the gauge keeps running (the screen shows "Updating firmware" with the progress), checked (SHA-256 and the `ASTONGAUGE-FW:AstonGauge:<version>:` tag), and the gauge restarts into it. The app then confirms it. Without that confirm within 2 minutes, or after a crash, the gauge restarts into its previous firmware. Odometer and trips are saved before the restart. Do it parked.
+The gauge answers the AstoCAN Config app (`github.com/analoghan/AstoCAN-Config`) on the chassis bus as device type 3, "Aston Gauge" (`CanConf.h`, same protocol and update steps as the Aston CAN BCM and the CANisolator). In the app, **Update firmware…** on the gauge's card sends a new image: it is written to the other app slot while the gauge keeps running (from 1.4.0-dev2 the backlight is off meanwhile, as flash writes garble the picture; the app shows the progress), checked (SHA-256 and the `ASTONGAUGE-FW:AstonGauge:<version>:` tag), and the gauge restarts into it. The app then confirms it. Without that confirm within 2 minutes, or after a crash, the gauge restarts into its previous firmware. Odometer and trips are saved before the restart. Do it parked.
 
 **Once, by USB:** updates over CAN need two app slots. Select **Tools → Partition Scheme → "8M with spiffs (3MB APP/1.5MB SPIFFS)"** (Flash Size 8MB) and upload once by USB. The settings area (NVS) is at the same place as in "Huge APP", so the odometer, trips and settings stay (keep "Erase All Flash Before Sketch Upload" disabled). From then on, **Sketch → Export Compiled Binary** makes the file to send: `build/esp32.esp32.esp32s3/Ultimate_Gauge_Board_AST_Animated_V2.ino.bin`. Bump `FW_VERSION_STR` for each release.
 
@@ -244,6 +244,9 @@ The gauge answers the AstoCAN Config app (`github.com/analoghan/AstoCAN-Config`)
 | `wifi` | The network, its password (made once per gauge), and the measurements with the radio off and on, side by side |
 | `wifi redraw on\|off` | Redraw the whole screen on every pass: the most display load, for a test without a running engine |
 | `wifi clear` | Start the measurements again |
+| `wifi pclk <10-18>` | The display's pixel clock in MHz, until the restart (12, the default, = 29 Hz refresh; 18 = 44 Hz, but the picture jumps with Wi-Fi on) |
+| `wifi lines <10\|15\|20>` | Rows in each display bounce buffer, saved and used from the next start. Each 5 more take 7 KB of internal RAM |
+| `wifi rate <KB/s>` | Limit the page's load test, 0 = none |
 
 The page at `http://192.168.4.1/` is read-only: the same measurements, and a load test that downloads without stopping. Flicker and drift can't be measured by the gauge: watch the screen.
 

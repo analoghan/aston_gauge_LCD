@@ -30,6 +30,7 @@ static TaskHandle_t     wifi_task_handle = NULL;
 static char             wifi_ssid[24] = "", wifi_pass[13] = "";
 static WebServer        wifi_server(80);
 static volatile uint32_t wifi_kb_sent = 0;        // By the page's load test, since boot
+static volatile uint32_t wifi_rate_kb = 0;        // 'wifi rate': the load test's limit in KB/s, 0 = none
 
 // One set of measurements. Written by the display loop, read by the console and the page: wifi_mux.
 struct WifiStats {
@@ -146,10 +147,11 @@ static void wifi_page_stats() {
   wifi_server.send(200, "application/json", static_cast<const String &>(out));
 }
 
-// 1 MB of filler, as fast as the link takes it.
+// 1 MB of filler, as fast as the link takes it, or about 2 s of it at the 'wifi rate' limit.
 static void wifi_page_load() {
   static char chunk[1436];
-  const uint32_t total = 1024 * 1024;
+  const uint32_t rate = wifi_rate_kb, start = millis();
+  const uint32_t total = rate ? rate * 2048 : 1024 * 1024;
   memset(chunk, 'x', sizeof(chunk));
   wifi_server.setContentLength(total);
   wifi_server.send(200, "application/octet-stream", "");
@@ -158,6 +160,10 @@ static void wifi_page_load() {
     if (wifi_server.client().write((const uint8_t *)chunk, n) != n) break;
     if (sent / 1024 != (sent + n) / 1024) wifi_kb_sent += (sent + n) / 1024 - sent / 1024;
     sent += n;
+    if (rate) {
+      const int32_t ahead = (int32_t)((uint64_t)sent * 1000 / 1024 / rate) - (int32_t)(millis() - start);
+      if (ahead > 0) vTaskDelay(pdMS_TO_TICKS(ahead));
+    }
     if ((sent / n) % 16 == 0) vTaskDelay(1);      // Let the idle task run (its watchdog)
   }
 }
@@ -232,7 +238,7 @@ static void wifi_task(void *arg) {
   }
 }
 
-// ---- console: wifi | wifi on|off | wifi redraw on|off | wifi clear ----------
+// ---- console: wifi | wifi on|off | wifi redraw on|off | wifi clear | wifi pclk <MHz> | wifi lines <n> | wifi rate <KB/s>
 static void wifi_print_row(Print &out, const char *name, const WifiStats s[2], double (*get)(const WifiStats &), int decimals) {
   out.printf("  %-26s", name);
   for (int i = 0; i < 2; i++) {
@@ -268,7 +274,25 @@ void cmd_wifi(char *a, char *rest, Print &out) {
     out.println("wifi: measurements cleared");
     return;
   }
-  if (a) { out.println("wifi [on|off|redraw on|redraw off|clear]"); return; }
+  if (a && !strcmp(a, "pclk") && rest) {
+    if (lcd_set_pclk_mhz(strtoul(rest, nullptr, 10)))
+      out.printf("wifi: pixel clock %lu MHz until the restart\n", (unsigned long)lcd_pclk_mhz());
+    else out.printf("wifi pclk <%d-%d>\n", LCD_PCLK_MIN_MHZ, LCD_PCLK_MAX_MHZ);
+    return;
+  }
+  if (a && !strcmp(a, "lines") && rest) {
+    if (lcd_save_bounce_lines(strtoul(rest, nullptr, 10))) out.println("wifi: saved, used after 'restart'");
+    else out.println("wifi lines <10|15|20>");
+    return;
+  }
+  if (a && !strcmp(a, "rate") && rest) {
+    const uint32_t v = strtoul(rest, nullptr, 10);
+    if (v > 1000) { out.println("wifi rate <1-1000 KB/s, 0 = no limit>"); return; }
+    wifi_rate_kb = v;
+    out.printf("wifi: load test limit %lu KB/s%s\n", (unsigned long)v, v ? "" : " (none)");
+    return;
+  }
+  if (a) { out.println("wifi [on|off|redraw on|redraw off|clear|pclk <MHz>|lines <n>|rate <KB/s>]"); return; }
 
   out.printf("Wi-Fi %s", WIFI_STATE_NAMES[wifi_state]);
   if (wifi_state == WIFI_T_ON) {
@@ -277,6 +301,8 @@ void cmd_wifi(char *a, char *rest, Print &out) {
   }
   out.printf("\nLast start: %s. Full-screen redraw %s. Load test sent %lu KB\n", wifi_reset_reason(),
              wifi_redraw ? "on" : "off", (unsigned long)wifi_kb_sent);
+  out.printf("Pixel clock %lu MHz, %lu bounce lines, load test limit %lu KB/s\n", (unsigned long)lcd_pclk_mhz(),
+             (unsigned long)lcd_bounce_lines(), (unsigned long)wifi_rate_kb);
   WifiStats s[2];
   wifi_stats_copy(s);
   out.printf("  %-26s%12s%12s\n", "", "radio off", "radio on");
