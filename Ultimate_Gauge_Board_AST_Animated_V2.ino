@@ -10,7 +10,7 @@
 
 // Firmware version. The tag lets an updater check that an image is gauge firmware and read its version
 // (AstoCAN Config app, over CAN: CanConf.h).
-#define FW_VERSION_STR "1.6.0-dev1"
+#define FW_VERSION_STR "1.7.0-dev1"
 extern "C" __attribute__((used)) const char FW_TAG[] = "ASTONGAUGE-FW:AstonGauge:" FW_VERSION_STR ":";
 #if GAUGE_BOARD != GAUGE_BOARD_ORIGINAL
 extern "C" __attribute__((used)) const char HW_TAG[] = "ASTONGAUGE-HW:" BOARD_HW_ID ":";   // which board it's for (CanConf.h)

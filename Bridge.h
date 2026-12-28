@@ -8,8 +8,8 @@
 // The computer never sends CAN frames, and can't choose an ID. It hands over a whole request for a device ("node 1234:
 // this command line"), and the gauge makes the frames itself: only AstoCAN requests (CanConf.h) and their wake-up
 // frame can come out. The gauge also does the ISO-TP timing, so delays on the Wi-Fi don't matter. Requests for the
-// gauge itself go straight to the CanConf task. Refused: anything while the car moves or a firmware update runs, and
-// firmware updates (for now).
+// gauge itself go straight to the CanConf task. Refused: anything while the car moves, or while someone else's firmware
+// update of the gauge runs.
 //
 // The Wi-Fi and the bridge go on and off together: Next held 5 s, 'wifi on|off' or 'bridge on|off'. The choice is kept
 // in flash and used at the next start, except after a crash: then the radio stays off for that start, so a fault in
@@ -62,6 +62,7 @@ struct BrMem {
   uint8_t in[3 + 6 + BR_REQ_MAX + 16];
   uint8_t req[BR_REQ_MAX];
   uint8_t resp[BR_RESP_MAX];
+  uint8_t out[3 + BR_CHUNK];
 };
 static BrMem        *br_mem = nullptr;             // br_mux: the rings' heads and tails, and the counters
 static uint32_t      br_head = 0, br_tail = 0, br_total = 0, br_dropped = 0;
@@ -72,7 +73,6 @@ static volatile bool br_want = false, br_streaming = false, br_connected = false
 static volatile bool br_saved = false, br_skipped = false;   // the choice in flash; not started, after a crash
 static TaskHandle_t  br_task_handle = NULL;
 static char          br_peer[16] = "";
-static uint8_t       br_out[3 + BR_CHUNK];
 
 static bool br_push(BrFrame *ring, uint32_t size, uint32_t &head, uint32_t tail, const BrFrame &f) {
   if (head - tail >= size) return false;
@@ -329,7 +329,14 @@ static void br_start(bool find, const uint8_t *p, uint32_t n) {
   br_rq.id = id;
   br_rq.find = find;
   if (br_moving()) { br_finish(BR_REFUSED, BR_MOVING_TEXT); return; }
-  if (cc_ota_active || cc_ota_restarting) { br_finish(BR_REFUSED, "a firmware update is running on the gauge"); return; }
+  // The gauge's own update over this Wi-Fi: only its next steps. It stays ours if the connection drops and comes back.
+  static bool own_update = false;
+  const bool update_step = !find && n > 7 && p[6] == 'U' && (br_get16(p + 4) & 0xFFF) == ccNode;
+  if (!cc_ota_active) own_update = update_step && p[7] == 'b';
+  if (cc_ota_restarting || (cc_ota_active && !(own_update && update_step))) {
+    br_finish(BR_REFUSED, "a firmware update is running on the gauge");
+    return;
+  }
   br_requests++;
   const uint32_t now = millis();
   if (find) {
@@ -342,8 +349,7 @@ static void br_start(bool find, const uint8_t *p, uint32_t n) {
     br_rq.node = br_get16(p + 4) & 0xFFF;
     br_rq.len = n - 6;
     memcpy(br_mem->req, p + 6, br_rq.len);
-    if (br_mem->req[0] == 'U') { br_finish(BR_REFUSED, "firmware updates don't go over Wi-Fi yet: use the USB adapter"); return; }
-    if (br_mem->req[0] != 'I' && br_mem->req[0] != 'C') { br_finish(BR_REFUSED, "unknown request"); return; }
+    if (br_mem->req[0] != 'I' && br_mem->req[0] != 'C' && br_mem->req[0] != 'U') { br_finish(BR_REFUSED, "unknown request"); return; }
     br_rq.since = now;
     if (br_rq.node == ccNode) {
       if (cc_local_start(br_mem->req, br_rq.len, (char *)br_mem->resp, BR_RESP_MAX - 3)) br_rq.step = BR_LOCAL;
@@ -428,7 +434,11 @@ static void br_request_tick() {
       break;
     case BR_SENDING:
       if (waited > CC_TIMEOUT_MS) { br_finish(BR_NO_ANSWER, BR_BUS_TEXT); break; }
-      if ((int32_t)(micros() - br_rq.next_us) >= 0) {
+      // Firmware blocks go 0.5 ms apart, and this runs once a ms: a second frame after a short wait here
+      for (int i = 0; i < 2 && br_rq.step == BR_SENDING; i++) {
+        const int32_t early = (int32_t)(br_rq.next_us - micros());
+        if (early > (i ? 600 : 0)) break;
+        if (early > 0) delayMicroseconds(early);
         uint8_t d[8] = { (uint8_t)(0x20 | (br_rq.seq & 0x0F)) };
         uint32_t k = br_rq.len - br_rq.pos;
         if (k > 7) k = 7;
@@ -508,7 +518,7 @@ static void br_serve(int ls, int s) {
       uint32_t n = 0;
       BrFrame f;
       while (n + 17 <= BR_CHUNK && br_pop(&f)) {
-        uint8_t *p = br_out + 3 + n;
+        uint8_t *p = br_mem->out + 3 + n;
         const uint8_t len = f.flags & 0x0F;
         br_put32(p, f.id); br_put32(p + 4, f.us); p[8] = f.flags;
         memcpy(p + 9, f.d, len);
@@ -516,8 +526,8 @@ static void br_serve(int ls, int s) {
       }
       behind = n + 17 > BR_CHUNK;                  // straight on to the next piece
       if (n) {
-        br_out[0] = 'F'; br_put16(br_out + 1, n);
-        if (!br_send_all(s, br_out, 3 + n)) break;
+        br_mem->out[0] = 'F'; br_put16(br_mem->out + 1, n);
+        if (!br_send_all(s, br_mem->out, 3 + n)) break;
       }
     }
     if (now - stats >= 1000) {
@@ -604,7 +614,7 @@ void cmd_bridge(char *a, char *rest, Print &out) {
   if (a && !strcmp(a, "on")) {
     if (!br_mem) br_mem = (BrMem *)heap_caps_malloc(sizeof(BrMem), MALLOC_CAP_SPIRAM);
     if (!br_mem) { out.println("bridge: not enough memory"); return; }
-    if (!br_task_handle && xTaskCreatePinnedToCore(br_task, "Bridge", 5120, NULL, 1, &br_task_handle, 0) != pdPASS) {
+    if (!br_task_handle && xTaskCreatePinnedToCore(br_task, "Bridge", 4096, NULL, 1, &br_task_handle, 0) != pdPASS) {
       br_task_handle = NULL;
       out.println("bridge: not enough memory for its task");
       return;
@@ -636,8 +646,11 @@ void cmd_bridge(char *a, char *rest, Print &out) {
   else out.printf("bridge: on, %s connected\n", br_peer);
   if (br_mem) out.printf("  %lu requests since the start; streaming %s, %lu frames, %lu dropped\n", (unsigned long)br_requests,
                          br_streaming ? "on" : "off", (unsigned long)t, (unsigned long)x);
-  if (br_task_handle) out.printf("  task stack never used: %u bytes, internal RAM free %u\n",
-                                 (unsigned)uxTaskGetStackHighWaterMark(br_task_handle), (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+  if (br_task_handle) out.printf("  stack never used: bridge %u bytes, radio %u; internal RAM free %u, largest block %u\n",
+                                 (unsigned)uxTaskGetStackHighWaterMark(br_task_handle),
+                                 wifi_task_handle ? (unsigned)uxTaskGetStackHighWaterMark(wifi_task_handle) : 0u,
+                                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
 }
 
 // Once, after the boot screen: true if the Wi-Fi was on at the last power-off and should start now.

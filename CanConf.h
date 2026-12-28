@@ -22,6 +22,7 @@
 #include "esp_rom_crc.h"
 #include "esp_random.h"
 #include "esp_mac.h"
+#include "esp_heap_caps.h"
 #include "psa/crypto.h"
 #include <StreamString.h>
 
@@ -39,6 +40,7 @@ static const uint8_t  CC_STMIN      = 1;          // gap we ask the app for betw
 static const uint8_t  CC_STMIN_UPDATE = 0xF5;     // 0.5 ms for firmware blocks
 static const uint8_t  CC_PAD        = 0xCC;
 static const uint32_t CC_PROBATION_MS = 120000;   // after an update over CAN: no confirm by then = restart = rollback
+static const uint32_t CC_PROBATION_WIFI_MS = 300000;   // the same over Wi-Fi: the computer has to join the network again
 static const uint32_t FW_CONFIRM_MS = 10000;      // any other new firmware confirms itself after this long
 
 struct CcFrame { uint32_t id; uint8_t len; uint8_t d[8]; };
@@ -51,6 +53,7 @@ static uint16_t ccNode = 0, ccNodeAuto = 0;
 static uint8_t  ccMac[6];
 static uint32_t ccReq = 0, ccResp = 0, ccErr = 0, ccRxLost = 0;
 static bool     fwPendingVerify = false, ccProbation = false;
+static uint32_t ccProbationMs = CC_PROBATION_MS;  // "prob" in NVS: 1 = updated over CAN, 2 = over Wi-Fi
 static uint32_t ccRestartAt = 0;
 
 // For the display loop: an update is being received (and how far), or the gauge is about to restart into it.
@@ -84,7 +87,11 @@ static volatile bool ccOtherKnown = false;        // the boot scan has finished 
 static void ccOtherStart();
 
 void cc_load() {
-  ccRxQ = xQueueCreate(256, sizeof(CcFrame));     // a 4 KB block is 586 frames; the task empties it every ms
+  // A 4 KB block is 586 frames; the task empties it every ms. The frames are in PSRAM (4 KB of scarce internal RAM
+  // saved); only tasks use this queue, never an interrupt.
+  static StaticQueue_t q;
+  uint8_t *frames = (uint8_t *)heap_caps_malloc(256 * sizeof(CcFrame), MALLOC_CAP_SPIRAM);
+  ccRxQ = frames ? xQueueCreateStatic(256, sizeof(CcFrame), frames, &q) : xQueueCreate(256, sizeof(CcFrame));
   cmd_mutex = xSemaphoreCreateMutex();
   esp_efuse_mac_get_default(ccMac);
   ccNodeAuto = esp_rom_crc32_le(0, ccMac, 6) & 0xFFF;
@@ -94,7 +101,8 @@ void cc_load() {
   ccOn = p.getULong("on", 1) != 0;
   const uint32_t pf = p.getULong("pfx", CC_DEF_PREFIX); if (pf <= 0x1FFF) ccPrefix = pf;
   const uint32_t nd = p.getULong("node", 0xFFFFFFFF);   if (nd <= 0xFFF) ccNode = nd;
-  const bool prob = p.getULong("prob", 0) != 0;
+  const uint32_t prob = p.getULong("prob", 0);
+  if (prob == 2) ccProbationMs = CC_PROBATION_WIFI_MS;
   p.end();
   esp_ota_img_states_t st;
   const esp_partition_t *run = esp_ota_get_running_partition();
@@ -149,9 +157,12 @@ static bool ccLocalMove(uint8_t from, uint8_t to) {
   return ok;
 }
 
+// The request being run came from the bridge
+static bool ccOverWifi() { return ccLocalStep == CC_LOCAL_RUNNING; }
+
 static void ccSend(const char *buf, uint32_t len) {
   ccResp++;
-  if (ccLocalStep == CC_LOCAL_RUNNING) {
+  if (ccOverWifi()) {
     ccLocalLen = len < ccLocalMax ? len : ccLocalMax;
     memcpy(ccLocalOut, buf, ccLocalLen);
     return;
@@ -226,7 +237,7 @@ static void ccInfo() {
       "\"slot\":\"%s\",\"slotMax\":%lu,\"pendingConfirm\":%u,\"probation\":%lu,\"rolledBack\":%u,\"other\":\"%s\",\"otherFw\":\"%s\",\"otherKnown\":%u}",
       ccMac[0], ccMac[1], ccMac[2], ccMac[3], ccMac[4], ccMac[5], FW_VERSION_STR, FW_TAG, CC_PROTO, ccNode,
       esp_ota_get_running_partition()->label, nxt ? (unsigned long)nxt->size : 0UL, fwPendingVerify,
-      ccProbation && millis() < CC_PROBATION_MS ? (unsigned long)((CC_PROBATION_MS - millis()) / 1000) : 0UL,
+      ccProbation && millis() < ccProbationMs ? (unsigned long)((ccProbationMs - millis()) / 1000) : 0UL,
       last != nullptr, nxt ? nxt->label : "", ccOtherVer, (unsigned)ccOtherKnown);
   if (n > 0) ccSend(ccSmall, (uint32_t)n < sizeof(ccSmall) ? (uint32_t)n : sizeof(ccSmall) - 1);
 }
@@ -416,11 +427,11 @@ static void ccUpdate() {
     ccSend(r, strlen(r));
   } else if (op == 'a') {
     if (!ccOtaReady) { ccSendText('E', "no verified update to start"); return; }
-    if (!ccPut("prob", 1)) { ccSendText('E', "flash write failed"); return; }
+    if (!ccPut("prob", ccOverWifi() ? 2 : 1)) { ccSendText('E', "flash write failed"); return; }
     request_save();                                 // odometer and trips to flash before the restart
     cc_ota_restarting = true;
     ccRestartAt = millis() + 500;
-    snprintf(r, rn, "U{\"ok\":1,\"restarting\":1,\"trialSeconds\":%lu}", (unsigned long)(CC_PROBATION_MS / 1000));
+    snprintf(r, rn, "U{\"ok\":1,\"restarting\":1,\"trialSeconds\":%lu}", (unsigned long)((ccOverWifi() ? CC_PROBATION_WIFI_MS : CC_PROBATION_MS) / 1000));
     ccSend(r, strlen(r));
   } else if (op == 'c') {
     const bool was = ccProbation || fwPendingVerify;
@@ -438,11 +449,11 @@ static void ccUpdate() {
     ccOtherSet(v);
     if (!v[0]) { ccSendText('E', "the other slot has no firmware for this device"); return; }
     if (esp_ota_set_boot_partition(p) != ESP_OK) { ccSendText('E', "the firmware in the other slot failed its check"); return; }
-    if (!ccPut("prob", 1)) { ccSendText('E', "flash write failed"); return; }
+    if (!ccPut("prob", ccOverWifi() ? 2 : 1)) { ccSendText('E', "flash write failed"); return; }
     request_save();
     cc_ota_restarting = true;
     ccRestartAt = millis() + 500;
-    snprintf(r, rn, "U{\"ok\":1,\"restarting\":1,\"trialSeconds\":%lu,\"version\":\"%s\"}", (unsigned long)(CC_PROBATION_MS / 1000), v);
+    snprintf(r, rn, "U{\"ok\":1,\"restarting\":1,\"trialSeconds\":%lu,\"version\":\"%s\"}", (unsigned long)((ccOverWifi() ? CC_PROBATION_WIFI_MS : CC_PROBATION_MS) / 1000), v);
     ccSend(r, strlen(r));
   } else if (op == 'x') {
     ccOtaAbort();
@@ -539,7 +550,7 @@ void cc_task(void *arg) {
     }
     const uint32_t now = millis();
     if (ccRestartAt && (int32_t)(now - ccRestartAt) >= 0) { Serial.println("[can] restarting into the new firmware"); Serial.flush(); esp_restart(); }
-    if (ccProbation && now >= CC_PROBATION_MS) {
+    if (ccProbation && now >= ccProbationMs) {
       Serial.println("[can] new firmware not confirmed: restarting, back to the previous one");
       Serial.flush(); esp_restart();                               // the bootloader rolls back
     }

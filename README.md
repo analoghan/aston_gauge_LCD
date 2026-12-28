@@ -252,13 +252,15 @@ The page at `http://192.168.4.1/` is read-only: the same measurements, and a loa
 
 ## Wi-Fi to CAN bridge
 
-`Bridge.h` lets the AstoCAN Config app work without a USB-CAN adapter, through the gauge's Wi-Fi: listen to the CAN bus, find the car's AstoCAN devices, and read and change their settings. Firmware updates still need the adapter.
+`Bridge.h` lets the AstoCAN Config app work without a USB-CAN adapter, through the gauge's Wi-Fi: listen to the CAN bus, find the car's AstoCAN devices, read and change their settings, and update their firmware, the gauge's own too.
 
 What keeps it safe:
 
 - The computer never sends CAN frames and can't choose a CAN ID. It hands the gauge a whole request for one device, and the gauge makes the frames: only AstoCAN requests and their wake-up frame can come out.
 - Nothing is sent while the car moves (1 mph or more, from the car's own speed on the bus). Listening still works.
 - The computer and the gauge both prove that they know the gauge's Wi-Fi password, and every request carries a check value, so it can't be changed, repeated or slipped in by another device.
+
+After an update of the gauge itself over Wi-Fi, the app has 5 minutes to confirm the new firmware (2 over CAN), because the computer has to join the gauge's network again after the restart. Without that the gauge goes back to its previous firmware.
 
 The protocol is described at the top of the file.
 
