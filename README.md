@@ -235,21 +235,21 @@ The gauge answers the AstoCAN Config app (`github.com/analoghan/AstoCAN-Config`)
 
 **Switching back** (firmware 1.2.0): the app's **Switch to X…** starts the firmware in the other slot (the one before the last update), on trial and confirmed the same way.
 
-## Wi-Fi stability test (prototype)
+## Wi-Fi
 
-`WifiTest.h` checks whether the display and CAN stay clean with the radio on, before any configuration over Wi-Fi is built. The gauge remembers whether Wi-Fi is on. It needs the module's antenna. From the console (USB or CAN):
+`GaugeWifi.h` runs the radio, `WifiHome.h` keeps its settings. The gauge hosts its own WPA2 network, or joins your home network (firmware 1.8.0). It needs the module's antenna, and only sees 2.4 GHz networks. Set it up on the gauge's page in the AstoCAN Config app, or on the console (USB or CAN):
 
 | Command | |
 |---|---|
-| `wifi on`, `wifi off` | Start or stop the gauge's own WPA2 network (2.4 GHz) and the bridge below; remembered after a restart |
-| `wifi` | The network, its password (made once per gauge), and the measurements with the radio off and on, side by side |
-| `wifi redraw on\|off` | Redraw the whole screen on every pass: the most display load, for a test without a running engine |
-| `wifi clear` | Start the measurements again |
-| `wifi pclk <10-18>` | The display's pixel clock in MHz, until the restart (12, the default, = 29 Hz refresh; 18 = 44 Hz, but the picture jumps with Wi-Fi on) |
-| `wifi lines <10\|15\|20>` | Rows in each display bounce buffer, saved and used from the next start. Each 5 more take 7 KB of internal RAM |
-| `wifi rate <KB/s>` | Limit the page's load test, 0 = none |
+| `wifi on`, `wifi off` | The Wi-Fi and the bridge below; remembered after a restart |
+| `wifi` | The network, the gauge's address and the app's password (`wifi json` for the app) |
+| `wifi home "<name>" "<password>"` | Keep this home network and use it. Without a password: an open network. `\"` and `\\` for those two characters |
+| `wifi home`, `wifi own` | Use the home network kept, or the gauge's own |
+| `wifi forget` | Forget the home network and its password |
 
-The page at `http://192.168.4.1/` is read-only: the same measurements, and a load test that downloads without stopping. Flicker and drift can't be measured by the gauge: watch the screen.
+While the home network isn't there for 15 seconds, or refuses the password, the gauge hosts its own network, so the app can always reach it. It then looks for the home network every minute (every 10 minutes after a refusal), but never while something is connected to its own.
+
+The home network's password is kept in the gauge's flash as plain text, so someone with the gauge in hand could read it out. It is never shown or sent again. The password of the gauge's own network, made once per gauge, is also what the app needs, on either network.
 
 ## Wi-Fi to CAN bridge
 
@@ -259,19 +259,19 @@ What keeps it safe:
 
 - The computer never sends CAN frames and can't choose a CAN ID. It hands the gauge a whole request for one device, and the gauge makes the frames: only AstoCAN requests and their wake-up frame can come out.
 - Nothing is sent while the car moves (1 mph or more, from the car's own speed on the bus). Listening still works.
-- The computer and the gauge both prove that they know the gauge's Wi-Fi password, and every request carries a check value, so it can't be changed, repeated or slipped in by another device.
+- The computer and the gauge both prove that they know the password of the gauge's own Wi-Fi network (on a home network too), and every request carries a check value, so it can't be changed, repeated or slipped in by another device.
 
-After an update of the gauge itself over Wi-Fi, the app has 5 minutes to confirm the new firmware (2 over CAN), because the computer has to join the gauge's network again after the restart. Without that the gauge goes back to its previous firmware.
+After an update of the gauge itself over Wi-Fi, the app has 5 minutes to confirm the new firmware (2 over CAN), because the computer may have to join the gauge's network again after the restart. Without that the gauge goes back to its previous firmware.
 
 The protocol is described at the top of the file.
 
 It is on whenever the gauge's Wi-Fi is on. **Hold Next for 5 seconds, on the gauge (P5) or the CAN keypad,** to turn the Wi-Fi on or off (`wifi on` and `wifi off` on the console do the same). The gauge remembers it after a restart. The Wi-Fi logo to the left of the trip shows that it's on; no logo means off.
 
-When the button turns it on, the left gauge shows the network and its password for 2 minutes, until a computer connects, the car moves or the button is pressed. They are never shown while the car moves. `bridge` on the console shows who is connected, and the frames streamed and dropped.
+When the button turns it on, the left gauge shows the network and its password (or the home network and the gauge's address there) for 2 minutes, until a computer connects, the car moves or the button is pressed. They are never shown while the car moves. `bridge` on the console shows who is connected, and the frames streamed and dropped.
 
 If the last start ended in a crash, the Wi-Fi stays off for the next one, so a fault in it can't restart the gauge over and over. The saved choice is used again at the start after that.
 
-On the computer, joined to the gauge's network, choose *Gauge Wi-Fi* in the app, or from the AstoCAN Config folder: `cd app && python3 -m astocan scan --wifi` (also `info`, `cmd`, `monitor` and `listen`).
+On the computer, on the same network as the gauge, choose *Gauge Wi-Fi* in the app, or from the AstoCAN Config folder: `cd app && python3 -m astocan scan --wifi` (also `info`, `cmd`, `monitor` and `listen`).
 
 ## Status screen and restart log
 
@@ -354,7 +354,8 @@ All LVGL calls happen in the main loop. Other tasks hand off work through flags 
 ├── CanConf.h                                  # Configuration and firmware updates over CAN (AstoCAN protocol)
 ├── Graph.h                                   # A value's last 10 seconds, drawn under its number
 ├── RestartLog.h                              # Why the gauge last started, and what was going on before
-├── WifiTest.h                                 # Wi-Fi stability test (prototype)
+├── GaugeWifi.h                                # The Wi-Fi radio: the gauge's own network, or a home network
+├── WifiHome.h                                 # The home network's settings and the 'wifi' commands
 ├── Layout.h                                   # The screen layout: screens, built-in values and CAN signals
 ├── Display_ST7701.cpp/h                       # ST7701 panel init and backlight
 ├── LVGL_Driver.cpp/h                          # LVGL display, draw buffers, flush

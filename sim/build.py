@@ -68,7 +68,7 @@ def prepare():
     if SRC.exists():
         shutil.rmtree(SRC)
     SRC.mkdir(parents=True)
-    for name in ["Screens.cpp", "Screens.h", "Layout.h", "RestartLog.h", "Graph.h"] + [p.name for p in SKETCH.glob("aston_*.c")]:
+    for name in ["Screens.cpp", "Screens.h", "Layout.h", "RestartLog.h", "Graph.h", "WifiHome.h"] + [p.name for p in SKETCH.glob("aston_*.c")]:
         shutil.copy2(SKETCH / name, SRC / name)
     shutil.copytree(SKETCH / "images", SRC / "images")
     shutil.copytree(SIM / "hw", SRC, dirs_exist_ok=True)

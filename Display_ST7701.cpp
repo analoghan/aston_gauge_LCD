@@ -1,35 +1,8 @@
 #include "Display_ST7701.h"  
 #include "driver/gpio.h"
-#include <Preferences.h>
 
 esp_lcd_panel_handle_t panel_handle = NULL;
 
-static uint32_t pclk_mhz = ESP_PANEL_LCD_RGB_TIMING_FREQ_HZ / 1000000;
-static const uint32_t DEFAULT_LINES = ESP_PANEL_LCD_RGB_BOUNCE_BUF_SIZE / ESP_PANEL_LCD_WIDTH;
-static uint32_t bounce_lines = DEFAULT_LINES;
-
-// Each divides the panel's 960 rows into an even number of pieces, as the driver needs.
-static bool bounce_lines_ok(uint32_t n) { return n == 10 || n == 15 || n == 20; }
-
-bool lcd_set_pclk_mhz(uint32_t mhz) {
-  if (mhz < LCD_PCLK_MIN_MHZ || mhz > LCD_PCLK_MAX_MHZ) return false;
-  if (esp_lcd_rgb_panel_set_pclk(panel_handle, mhz * 1000000) != ESP_OK) return false;
-  pclk_mhz = mhz;
-  return true;
-}
-
-uint32_t lcd_pclk_mhz() { return pclk_mhz; }
-uint32_t lcd_bounce_lines() { return bounce_lines; }
-
-bool lcd_save_bounce_lines(uint32_t lines) {
-  if (!bounce_lines_ok(lines)) return false;
-  Preferences p;
-  if (!p.begin("disp", false)) return false;
-  const bool ok = p.putUInt("lines", lines) == sizeof(uint32_t);
-  p.end();
-  return ok;
-}
-      
 spi_device_handle_t SPI_handle = NULL;     
 void st7701_write_command(uint8_t cmd) {
   spi_transaction_t spi_tran = {
@@ -390,18 +363,7 @@ void st7701_init() {
       .bb_invalidate_cache = 0,
     },
   };
-  Preferences p;
-  if (p.begin("disp", true)) {
-    const uint32_t n = p.getUInt("lines", DEFAULT_LINES);
-    if (bounce_lines_ok(n)) bounce_lines = n;
-    p.end();
-  }
-  rgb_config.bounce_buffer_size_px = bounce_lines * ESP_PANEL_LCD_WIDTH;
-  if (esp_lcd_new_rgb_panel(&rgb_config, &panel_handle) != ESP_OK && bounce_lines != DEFAULT_LINES) {
-    bounce_lines = DEFAULT_LINES;                 // not enough internal RAM for the larger buffers
-    rgb_config.bounce_buffer_size_px = ESP_PANEL_LCD_RGB_BOUNCE_BUF_SIZE;
-    esp_lcd_new_rgb_panel(&rgb_config, &panel_handle);
-  }
+  esp_lcd_new_rgb_panel(&rgb_config, &panel_handle);
   esp_lcd_panel_reset(panel_handle);
   esp_lcd_panel_init(panel_handle);
 }

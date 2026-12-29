@@ -10,7 +10,7 @@
 
 // Firmware version. The tag lets an updater check that an image is gauge firmware and read its version
 // (AstoCAN Config app, over CAN: CanConf.h).
-#define FW_VERSION_STR "1.7.0-dev6"
+#define FW_VERSION_STR "1.8.0-dev2"
 extern "C" __attribute__((used)) const char FW_TAG[] = "ASTONGAUGE-FW:AstonGauge:" FW_VERSION_STR ":";
 #if GAUGE_BOARD != GAUGE_BOARD_ORIGINAL
 extern "C" __attribute__((used)) const char HW_TAG[] = "ASTONGAUGE-HW:" BOARD_HW_ID ":";   // which board it's for (CanConf.h)
@@ -57,6 +57,7 @@ volatile unsigned long last_two_step_time = 0;
 volatile unsigned long last_exhaust_bypass_time = 0;
 unsigned long main_screen_loaded_time = 0; // 0 = still on boot screen
 #define ICON_STARTUP_SHOW_MS 2000  // Show all icons for 2s after the main screen loads
+#define WIFI_START_MS (ICON_STARTUP_SHOW_MS + 2000)  // The radio's start is a burst of work: not while the icons go away
 #define ICON_TIMEOUT_MS 500  // Hide icons after 500ms of no CAN data
 
 // Headlight dimming (from the Aston CAN BCM, 0x6F1 BodyLightingStatus)
@@ -352,7 +353,7 @@ uint8_t current_trip_display = 1; // 1 or 2, always starts at 1
 bool screen_redraw_pending = false;
 
 #include "CanConf.h"  // Configuration and firmware updates over CAN (needs FW_VERSION_STR above)
-#include "WifiTest.h" // Wi-Fi stability test (prototype): the radio, its measurements
+#include "GaugeWifi.h" // The Wi-Fi radio: the gauge's own network, or the home network
 #include "Bridge.h"   // Wi-Fi to CAN bridge, for the AstoCAN Config app; the Wi-Fi's remembered on/off
 #include "RestartLog.h"  // Why the gauge last started, and what was going on before
 #include "Graph.h"    // A value's last seconds, under its number
@@ -1334,9 +1335,8 @@ void report_memory() {
 
   uint32_t frames, avg_us, max_us;
   lvgl_take_render_stats(&frames, &avg_us, &max_us);
-  Serial.printf("RENDER: %lu frames in %u ms, avg %lu us, max %lu us\n",
-                (unsigned long)frames, (unsigned)MEM_REPORT_MS, (unsigned long)avg_us, (unsigned long)max_us);
-  if (main_screen_loaded_time) wifi_test_sample(frames, avg_us, max_us, loop_gap_max_ms);  // Not the boot animation
+  Serial.printf("RENDER: %lu frames in %u ms, avg %lu us, max %lu us, longest loop gap %lu ms\n", (unsigned long)frames,
+                (unsigned)MEM_REPORT_MS, (unsigned long)avg_us, (unsigned long)max_us, (unsigned long)loop_gap_max_ms);
   loop_gap_max_ms = 0;
 #endif
 }
@@ -1402,7 +1402,6 @@ void loop(void) {
 
   // Run LVGL timer handler at consistent intervals
   if (now - last_lvgl_time >= LVGL_INTERVAL_MS) {
-    if (wifi_redraw) lv_obj_invalidate(lv_screen_active());  // Stability test: the most display load there is
     lv_timer_handler();
     last_lvgl_time = now;
   }
@@ -1625,7 +1624,7 @@ void update_ota_overlay() {
 // ============================================================================
 // WI-FI BUTTON AND BOX
 // ============================================================================
-// Main loop only (LVGL). The box shows after the button; the network and password never while driving.
+// Main loop only (LVGL). The box shows after the button, never while driving.
 
 #define BRIDGE_BOX_MS 120000               // Time to type the password; it also goes when a computer connects
 #define BRIDGE_NOTE_MS 3000
@@ -1636,6 +1635,13 @@ static void bridge_show(const char *note, unsigned long ms) {
   bridge_note = note;
   bridge_box_until = millis() + ms;
   if (!bridge_box_until) bridge_box_until = 1;
+}
+
+// Above the gauge's own network: also why it isn't the home network
+static const char *bridge_own_text() {
+  if (!wifi_home_get().use) return "Wi-Fi on";
+  const char *why = bridge_home_why();
+  return !strcmp(why, "wrong password") ? "Home password wrong" : !strcmp(why, "not found") ? "Home Wi-Fi not found" : "Home Wi-Fi failed";
 }
 
 static bool car_moving() { return current_speed_x10 >= 10; }   // 1 mph
@@ -1662,10 +1668,10 @@ void bridge_button() {
   }
 }
 
-// Once, a moment after the main screen comes up, so the radio doesn't compete with the boot animation.
+// Once, a while after the main screen comes up, so the radio doesn't compete with the boot animation or the icon check.
 void start_saved_wifi() {
   static bool done = false;
-  if (done || !main_screen_loaded_time || millis() - main_screen_loaded_time < 2000) return;
+  if (done || !main_screen_loaded_time || millis() - main_screen_loaded_time < WIFI_START_MS) return;
   done = true;
   char on[] = "bridge on";
   if (!bridge_on() && bridge_start_saved()) run_command(on, Serial);
@@ -1685,8 +1691,9 @@ void update_bridge_overlay() {
   char text[sizeof(shown)] = "";
   if (bridge_box_until) {
     if (bridge_note) strlcpy(text, bridge_note, sizeof(text));
-    else if (bridge_wifi() != BR_WIFI_ON) strlcpy(text, "Wi-Fi starting...", sizeof(text));
-    else snprintf(text, sizeof(text), "Wi-Fi on\n%s\nPassword\n%s", bridge_network(), bridge_password());
+    else if (bridge_wifi() != BR_WIFI_ON) strlcpy(text, wifi_home_get().use ? "Joining home Wi-Fi..." : "Wi-Fi starting...", sizeof(text));
+    else if (bridge_home()) snprintf(text, sizeof(text), "Home Wi-Fi on\n%s\n%s", bridge_network(), bridge_address());
+    else snprintf(text, sizeof(text), "%s\n%s\nPassword\n%s", bridge_own_text(), bridge_network(), bridge_password());
   }
   if (!strcmp(text, shown)) return;
   strlcpy(shown, text, sizeof(shown));
@@ -1731,7 +1738,8 @@ static void status_right_text(char *out, size_t n, int32_t frames_s) {
   char wifi[128], batt[24] = "Battery --", can[32] = "CAN --";
   if (!bridge_on()) strlcpy(wifi, "Wi-Fi off", sizeof(wifi));
   else if (bridge_wifi() != BR_WIFI_ON) strlcpy(wifi, "Wi-Fi starting...", sizeof(wifi));
-  else snprintf(wifi, sizeof(wifi), "Wi-Fi on%s\n%s\n%s%s", bridge_connected() ? ", app connected" : "", bridge_network(),
+  else if (bridge_home()) snprintf(wifi, sizeof(wifi), "Home Wi-Fi%s\n%s\n%s", bridge_connected() ? ", app connected" : " on", bridge_network(), bridge_address());
+  else snprintf(wifi, sizeof(wifi), "%s\n%s\n%s%s", bridge_connected() ? "Wi-Fi on, app connected" : bridge_own_text(), bridge_network(),
                 car_moving() || strlen(bridge_password()) > 14 ? "" : "Password ",
                 car_moving() ? "(password when parked)" : bridge_password());
   xSemaphoreTake(display_data_mutex, portMAX_DELAY);
@@ -1739,7 +1747,7 @@ static void status_right_text(char *out, size_t n, int32_t frames_s) {
   const int v = signals[SIG_BATTERY].raw;
   xSemaphoreGive(display_data_mutex);
   if (known) snprintf(batt, sizeof(batt), "Battery %d.%d V", v / 10, v % 10);
-  if (frames_s == 0) strlcpy(can, "CAN: nothing received", sizeof(can));
+  if (frames_s == 0) strlcpy(can, "CAN nothing received", sizeof(can));
   if (frames_s > 0) snprintf(can, sizeof(can), "CAN %ld frames/s", (long)frames_s);
   snprintf(out, n, "%s\n%s\n%s\nMemory free %u KB", wifi, batt, can, (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
 }
@@ -1780,7 +1788,7 @@ void update_status_overlay() {
 
 // Commands, one per line. Over CAN the AstoCAN Config app sends the same lines (CanConf.h: run_command()).
 //   help | version | status [json] | config [json] | set [<setting> <value>] | reset <setting>|all
-//   layout [...] (Layout.h) | screen [<n>] | canconf [...] | wifi [...] (WifiTest.h) | bridge [...] (Bridge.h) | restart
+//   layout [...] (Layout.h) | screen [<n>] | canconf [...] | wifi [...] (WifiHome.h) | bridge [...] (Bridge.h) | restart
 
 static void print_value(Print &out, float v, uint8_t decimals) {
   if (decimals) out.printf("%.*f", decimals, v); else out.printf("%d", (int)lroundf(v));
@@ -1915,7 +1923,8 @@ void command(char *line, Print &out) {
                 "  reset <setting>|all      back to the default\n"
                 "  layout [show|keys|...]   the screens and what they show ('layout help')\n"
                 "  screen [<n>]             the screen shown, or show screen n\n"
-                "  wifi [on|off|...]        Wi-Fi (remembered): state, password, measurements\n"
+                "  wifi [on|off]            Wi-Fi (remembered): state, network, password\n"
+                "  wifi home|own|forget     join a home network: wifi home \"<name>\" \"<password>\"\n"
                 "  bridge                   the app's connection over Wi-Fi: on with the Wi-Fi\n"
                 "  restarts [clear]         why the gauge last started, and the battery before\n"
                 "  version | canconf [...] | restart");

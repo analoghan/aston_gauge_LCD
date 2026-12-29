@@ -6,7 +6,7 @@
 
 #define BUFFER_FACTOR                 8                        // Draw buffer = 1/BUFFER_FACTOR of the 960x240 screen
                                                                 // 5 = ~92KB, 8 = ~58KB, 10 = ~46KB (internal RAM)
-                                                                // 8 here, not 5: linking Wi-Fi in (WifiTest.h) takes ~36KB of it
+                                                                // 8 here, not 5: linking Wi-Fi in (GaugeWifi.h) takes ~36KB of it
 
 void lvgl_flush_callback(lv_display_t *disp, const lv_area_t *area, uint8_t *color_p);
 void lvgl_init(void);

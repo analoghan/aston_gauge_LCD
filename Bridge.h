@@ -32,9 +32,13 @@
 //             'F'    frames, one after another: id u32 (bit 31: 29-bit), time u32 (us), flags u8 (bits 0-3 length,
 //                    bit 6 RTR), data
 //             'S'    once a second: frames put in the stream u32, frames dropped u32
-// The key is the gauge's Wi-Fi password: being on the network isn't enough, and the computer checks the gauge too.
+// The key is the password of the gauge's own Wi-Fi network, on a home network too (never the home network's): being on
+// the network isn't enough, and the computer checks the gauge too. Payloads are checked, not encrypted, beyond what
+// the Wi-Fi network does.
 //
-// Included from the sketch after WifiTest.h. The preview (sim/hw/Bridge.h) has a stand-in.
+// UDP port 20300: "ACB?" + 8 bytes, broadcast, asks where the gauge is; it answers "ACB!" + the same 8 bytes + its name.
+//
+// Included from the sketch after GaugeWifi.h. The preview (sim/hw/Bridge.h) has a stand-in.
 #pragma once
 
 #include <lwip/sockets.h>
@@ -213,6 +217,19 @@ static void br_refuse(int ls) {
   br_options(s);
   br_send_all(s, (const uint8_t *)"ACBB", 4);
   close(s);
+}
+
+// "Where are you?" from a computer that doesn't know the gauge's address
+static int br_udp = -1;
+static void br_find_me() {
+  uint8_t d[13], r[12 + sizeof(wifi_ssid)] = { 'A', 'C', 'B', '!' };
+  struct sockaddr_in a;
+  socklen_t al = sizeof(a);
+  if (br_udp < 0 || recvfrom(br_udp, d, sizeof(d), MSG_DONTWAIT, (struct sockaddr *)&a, &al) != 12 || memcmp(d, "ACB?", 4)) return;
+  memcpy(r + 4, d + 4, 8);
+  const size_t n = strlen(wifi_ssid);
+  memcpy(r + 12, wifi_ssid, n);
+  sendto(br_udp, r, 12 + n, MSG_DONTWAIT, (struct sockaddr *)&a, al);
 }
 
 static bool br_active() { return br_want && wifi_state == WIFI_T_ON; }
@@ -510,6 +527,7 @@ static void br_serve(int ls, int s) {
   while (br_active() && !br_broken) {
     if (!br_receive(s, &have, &heard) || millis() - heard > BR_CLIENT_MS) break;
     br_refuse(ls);
+    br_find_me();
     br_request_tick();
 
     const uint32_t now = millis();
@@ -565,15 +583,30 @@ static int br_listen() {
   return s;
 }
 
+static int br_listen_udp() {
+  const int s = socket(AF_INET, SOCK_DGRAM, 0);
+  if (s < 0) return -1;
+  struct sockaddr_in a = {};
+  a.sin_family = AF_INET;
+  a.sin_port = htons(BR_PORT);
+  a.sin_addr.s_addr = htonl(INADDR_ANY);
+  if (!bind(s, (struct sockaddr *)&a, sizeof(a))) return s;
+  close(s);
+  return -1;
+}
+
 static void br_task(void *arg) {
   int ls = -1;
   for (;;) {
     if (!br_active()) {
       if (ls >= 0) { close(ls); ls = -1; }
+      if (br_udp >= 0) { close(br_udp); br_udp = -1; }
       vTaskDelay(pdMS_TO_TICKS(200));
       continue;
     }
     if (ls < 0 && (ls = br_listen()) < 0) { vTaskDelay(pdMS_TO_TICKS(1000)); continue; }
+    if (br_udp < 0) br_udp = br_listen_udp();    // without it the computer needs the address
+    br_find_me();
     struct sockaddr_in a;
     socklen_t al = sizeof(a);
     const int s = accept(ls, (struct sockaddr *)&a, &al);
@@ -598,8 +631,20 @@ bool bridge_connected() { return br_connected; }
 BridgeWifi bridge_wifi() {
   return wifi_state == WIFI_T_ON ? BR_WIFI_ON : wifi_state == WIFI_T_FAILED && !wifi_want ? BR_WIFI_FAILED : BR_WIFI_STARTING;
 }
-const char *bridge_network() { return wifi_ssid; }
-const char *bridge_password() { return wifi_pass; }
+bool bridge_home() { return wifi_at_home; }
+const char *bridge_home_why() { return wifi_why; }
+const char *bridge_password() { return wifi_pass; }        // of the gauge's own network
+const char *bridge_network() {                             // display loop only, as the next
+  static char name[24];
+  if (!wifi_at_home) return wifi_ssid;
+  wifi_screen_name(name, sizeof(name), wifi_home_get().ssid);
+  return name;
+}
+const char *bridge_address() {
+  static char ip[16];
+  wifi_ip_text(ip);
+  return ip;
+}
 
 static void br_save(bool on) {
   if (on == br_saved) return;

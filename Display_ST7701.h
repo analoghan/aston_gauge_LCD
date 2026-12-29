@@ -118,15 +118,6 @@ extern esp_lcd_panel_handle_t panel_handle;
 void st7701_init();
 
 void lcd_init();
-// Display timing against memory traffic (Wi-Fi test, WifiTest.h). A slower pixel clock and more bounce lines both give
-// the display's refills from PSRAM more time.
-#define LCD_PCLK_MIN_MHZ  10
-#define LCD_PCLK_MAX_MHZ  18
-bool lcd_set_pclk_mhz(uint32_t mhz);       // from the next refresh, until the restart
-uint32_t lcd_pclk_mhz();
-bool lcd_save_bounce_lines(uint32_t lines); // 10, 15 or 20: kept in flash, used from the next start
-uint32_t lcd_bounce_lines();               // in use now
-
 // backlight
 void backlight_init();
 void set_backlight(uint8_t light);  
