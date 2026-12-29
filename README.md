@@ -46,7 +46,7 @@ Rev A has not been built yet: its firmware compiles, but has never run on hardwa
 |-----|----------|--------|
 | P5  | Screen change | Next screen. Held 5 s: the [Wi-Fi](#wi-fi-to-can-bridge) on or off |
 | P6  | Trip reset | Reset the trip meter currently shown |
-| P7  | Trip switch | Toggle between Trip 1 and Trip 2 |
+| P7  | Trip switch | Toggle between Trip 1 and Trip 2. Held 5 s: the [status screen](#status-screen-and-restart-log) |
 | P8  | Reserved | Not used |
 
 Inputs trigger on a falling edge (pulled to ground) and are polled every 50 ms. A failed I2C read is skipped rather than treated as a button press.
@@ -197,6 +197,7 @@ A gauge shows a built-in value, `b=<key>` (`layout keys` lists them: `ect`, `oil
 | `m=<multiply> k=<add>` | A unit change after the value is decoded: °C to °F is `m=1.8 k=32` |
 | `d=0\|1\|2` | Decimals |
 | `col=…` | `def` (a built-in value's own colors, thresholds from the settings), `none`, `above:<red at or above>`, `below:<red below>`, `below0:<red below, while above 0>`, `temp:<blue below>:<red at or above>`, `range:<low>:<high>` (green between, red outside), in the unit shown |
+| `graph=<low>:<high>` | The last 10 seconds under the number, on this scale (in the unit shown), with grey lines where its color changes. The two AFRs have one from 10 to 18 without asking; `graph=off` takes it away. The ECU's warning text takes its place while a warning is on |
 | `map=<raw>:<text>,…` | A word instead of the number for these raw values: up to 8, 7 characters each (more `map=` keys add to the list) |
 
 For example, the M1's coolant temperature from its DBC, in °F, blue when cold and red when hot, and the built-in battery voltage with two decimals:
@@ -264,13 +265,28 @@ After an update of the gauge itself over Wi-Fi, the app has 5 minutes to confirm
 
 The protocol is described at the top of the file.
 
-It is on whenever the gauge's Wi-Fi is on. **Hold the Next button (P5) for 5 seconds** to turn the Wi-Fi on or off (`wifi on` and `wifi off` on the console do the same). The gauge remembers it after a restart. The Wi-Fi logo to the left of the trip shows that it's on; no logo means off.
+It is on whenever the gauge's Wi-Fi is on. **Hold Next for 5 seconds, on the gauge (P5) or the CAN keypad,** to turn the Wi-Fi on or off (`wifi on` and `wifi off` on the console do the same). The gauge remembers it after a restart. The Wi-Fi logo to the left of the trip shows that it's on; no logo means off.
 
 When the button turns it on, the left gauge shows the network and its password for 2 minutes, until a computer connects, the car moves or the button is pressed. They are never shown while the car moves. `bridge` on the console shows who is connected, and the frames streamed and dropped.
 
 If the last start ended in a crash, the Wi-Fi stays off for the next one, so a fault in it can't restart the gauge over and over. The saved choice is used again at the start after that.
 
 On the computer, joined to the gauge's network, choose *Gauge Wi-Fi* in the app, or from the AstoCAN Config folder: `cd app && python3 -m astocan scan --wifi` (also `info`, `cmd`, `monitor` and `listen`).
+
+## Status screen and restart log
+
+Hold **Prev on the CAN keypad, or Trip switch (P7), for 5 seconds**: the left gauge shows why the gauge last started, how long it had run and the battery voltage before that, how long it has run now and its firmware. The right gauge shows the Wi-Fi's state, network and password, the battery, the CAN traffic and the free memory. It goes away after 2 minutes, at a button press, or when an alert or an update needs the screen. The password isn't shown while the car moves.
+
+`restarts` on the console lists the last 12 starts (`RestartLog.h`), `restarts clear` empties the list:
+
+| Why | |
+|---|---|
+| `power on`, `brownout, power off` | The power was off: normal after a key cycle. What came before is up to a minute old (10 s in the first minute) |
+| `brownout, short` | The gauge's supply was gone or too low for a few seconds at most: the key off and on again quickly or, if nobody touched it, the wiring, the 5 V supply or a weak battery |
+| `restart (asked)` | An update, the `restart` command, or going back to the previous firmware |
+| `CRASH`, `HUNG (watchdog)` | The firmware |
+
+The battery voltage is the ECU's (0x649), several times a second: a dip shorter than that doesn't show in it.
 
 ## Screen preview (sim/)
 
@@ -293,7 +309,7 @@ It opens the preview in your browser (the AstoCAN Config app's server, run from 
 
 ## Odometer and Trip Meters
 
-- Distance is integrated once a second from the average of 10 speed samples (0.1 mph resolution). It is stored in hundredths of a mile.
+- Distance is the speed (0.1 mph resolution), read ten times a second, times the time that really passed. It is stored in hundredths of a mile.
 - Both trips accumulate all the time. A reset only clears the trip currently shown.
 - Values are saved to NVS every 10 s when they change, and immediately after a trip reset. All flash writes go through one task.
 - Defaults for a fresh board are set in `load_persistent_data()`.
@@ -303,12 +319,11 @@ It opens the preview in your browser (the AstoCAN Config app's server, run from 
 | Task | Core | Role |
 |------|------|------|
 | `loop()` (Arduino) | 1 | LVGL (~60 Hz), display updates (10 Hz), buttons, icons, warnings |
-| `RX_CAN` | 0 | Receives and decodes CAN into the shared `signals[]` array |
+| `RX_CAN` | 0 | Receives and decodes CAN into the shared `signals[]` array. Priority 5, the others here have 1: they can't make it miss frames |
 | `RX_CAN2` | 0 | ESP32-S31 only: receives and counts CAN2 frames |
 | `Init_CAN` | 1 | Starts the TWAI driver 5 s after boot (retrying every 5 s on failure), then exits |
 | `Odometer` | 0 | Integrates distance from speed |
 | `Save_NVS` | 0 | Writes the odometer, trips, and screen to flash |
-| `Watchdog` | 0 | Logs a frozen main loop or missing CAN traffic |
 | `CanConf` | 0 | Configuration and firmware updates over CAN (`CanConf.h`): gets its frames from `RX_CAN`, sends its own |
 
 All LVGL calls happen in the main loop. Other tasks hand off work through flags or shared state: `signals[]` is protected by `display_data_mutex`, and the odometer counters by `odometer_mux`.
@@ -337,6 +352,8 @@ All LVGL calls happen in the main loop. Other tasks hand off work through flags 
 ├── Screens.cpp/h                              # LVGL screen layout, styles, boot animation
 ├── CANBus_Driver.cpp/h                        # TWAI (CAN) setup
 ├── CanConf.h                                  # Configuration and firmware updates over CAN (AstoCAN protocol)
+├── Graph.h                                   # A value's last 10 seconds, drawn under its number
+├── RestartLog.h                              # Why the gauge last started, and what was going on before
 ├── WifiTest.h                                 # Wi-Fi stability test (prototype)
 ├── Layout.h                                   # The screen layout: screens, built-in values and CAN signals
 ├── Display_ST7701.cpp/h                       # ST7701 panel init and backlight

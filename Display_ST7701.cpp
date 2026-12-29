@@ -412,22 +412,6 @@ void lcd_init() {
   backlight_init();
 }
 
-void lcd_add_window(uint16_t Xstart, uint16_t Xend, uint16_t Ystart, uint16_t Yend, uint8_t *color) {
-  Xend = Xend + 1;
-  Yend = Yend + 1;
-  if (Xend >= ESP_PANEL_LCD_WIDTH)
-    Xend = ESP_PANEL_LCD_WIDTH;
-  if (Yend >= ESP_PANEL_LCD_HEIGHT)
-    Yend = ESP_PANEL_LCD_HEIGHT;
-  
-  // Validate coordinates before calling draw_bitmap
-  if (Xstart >= Xend || Ystart >= Yend) {
-    return; // Skip invalid coordinates
-  }
-   
-  esp_lcd_panel_draw_bitmap(panel_handle, Xstart, Ystart, Xend, Yend, color);
-}
-
 void backlight_init() {
   ledcAttach(LCD_BACKLIGHT_PIN, frequency, resolution);  
 }

@@ -13,6 +13,8 @@
 //   col=def | none | above:<red at or above> | below:<red below> | below0:<red below, while above 0>
 //       | temp:<blue below>:<red at or above> | range:<low>:<high> (green inside, red outside)
 //       def: a built-in value's own colors (its thresholds are settings); none for a CAN signal
+//   graph=<low>:<high> | off  its last 10 seconds under the number, on this scale (in the unit shown), with lines where
+//       its color changes (Graph.h). The AFRs have one unless it's off
 //   map=<raw>:<text>,...  this text instead of the number for these raw values (up to 8, 7 characters each;
 //       more map= keys add to the list)
 //   w <key=value ...>   a warning (up to 8): a value, described as for a gauge (b= or c= ...; m= k= its unit), and
@@ -25,6 +27,8 @@
 // Over CAN a command is at most 150 characters, so a long gauge line is sent as l ... then + ... lines.
 //
 // Included by the .ino after the built-in values (BUILTINS) and the signal table.
+
+#include <esp_heap_caps.h>
 
 #define LAYOUT_TEXT_MAX 3800
 #define LAYOUT_MAP_MAX 8
@@ -50,6 +54,8 @@ typedef struct {
   float    mul, add;               // -> the unit shown
   uint8_t  decimals, color;
   float    c1, c2;                 // Color thresholds, in the unit shown
+  bool     own_graph;              // graph= given (or else a built-in value's own)
+  float    graph_lo, graph_hi;     // The graph's scale, in the unit shown; both 0: none
   uint8_t  nmap;
   GaugeText map[LAYOUT_MAP_MAX];
 } Gauge;
@@ -99,15 +105,20 @@ static const char DEFAULT_LAYOUT[] =
 // The layout shown. Main loop; the CAN receive task reads it holding display_data_mutex, and it only changes
 // (layout_take) holding that mutex.
 Layout lay;
-static Layout lay_staged;              // A new layout for the main loop to take (display_data_mutex)
 static volatile bool lay_pending = false;
 volatile int16_t screen_goto = -1;     // "screen <n>": for the main loop
 static bool warn_reset = false;        // The layout changed: the warnings start over (main loop)
+static bool gr_forget = false;         // ...and the graphs (Graph.h)
 
-// Commands only (run_command runs one at a time)
-static Layout lay_parse;
-static char   lay_text[LAYOUT_TEXT_MAX];     // The text of the layout shown or staged ("layout show")
-static char   lay_edit[LAYOUT_TEXT_MAX];     // "layout begin" / "layout add" collect a new one here
+// Only used at boot and by commands (run_command runs one at a time), so in PSRAM: 32 KB of scarce internal RAM saved
+struct LayoutEdit {
+  Layout staged;                       // A new layout for the main loop to take (display_data_mutex)
+  Layout parse;
+  char   text[LAYOUT_TEXT_MAX];        // The text of the layout shown or staged ("layout show")
+  char   edit[LAYOUT_TEXT_MAX];        // "layout begin" / "layout add" collect a new one here
+  char   work[LAYOUT_TEXT_MAX];        // layout_parse() changes the text it reads
+};
+static LayoutEdit *le = NULL;          // load_layout()
 static size_t lay_edit_len = 0;
 static char   lay_err[96];
 
@@ -151,6 +162,25 @@ const char *gauge_text(const Gauge &g, int32_t raw) {    // Text instead of the 
   for (uint8_t i = 0; i < g.nmap; i++) if (g.map[i].raw == raw) return g.map[i].text;
   if (g.b && g.b->g.text && !g.nmap) return g.b->g.text(gauge_base(g, raw));
   return NULL;
+}
+
+bool gauge_has_graph(const Gauge &g) { return g.graph_hi > g.graph_lo; }
+
+// Where its color changes, in the unit shown: how many (up to 2)
+int gauge_limits(const Gauge &g, float out[2]) {
+  int n = 0;
+  switch (g.color) {
+    case COL_DEF:
+      for (int i = 0; g.b && i < 2; i++) if (g.b->limit[i]) out[n++] = *g.b->limit[i] * g.mul + g.add;
+      return n;
+    case COL_ABOVE: case COL_BELOW: case COL_BELOW0:
+      out[0] = g.c1;
+      return 1;
+    case COL_TEMP: case COL_RANGE:
+      out[0] = g.c1; out[1] = g.c2;
+      return 2;
+    default: return 0;
+  }
 }
 
 bool gauge_dynamic_title(const Gauge &g) { return g.b && g.b->g.dynamic_title && !g.own_title; }
@@ -201,13 +231,14 @@ static void layout_index() {
   for (uint8_t i = 0; i < lay.nw; i++) { add(lay.w[i].v); if (lay.w[i].has_if) add(lay.w[i].c); }
   for (int i = SIG_COUNT; i < SIG_TOTAL; i++) signals[i] = SignalState{};
   warn_reset = true;
+  gr_forget = true;
 }
 
 // Main loop: take a layout a command staged. True if it did (the caller shows a screen).
 bool layout_take() {
   if (!lay_pending) return false;
   xSemaphoreTake(display_data_mutex, portMAX_DELAY);
-  memcpy(&lay, &lay_staged, sizeof(Layout));
+  memcpy(&lay, &le->staged, sizeof(Layout));
   lay_pending = false;
   layout_index();
   xSemaphoreGive(display_data_mutex);
@@ -296,6 +327,14 @@ static bool gauge_key(Gauge &g, const char *k, char *v) {
     if (have != ARGS[c]) return lay_fail("col=%s: wrong number of thresholds", v);
     if ((a && !num(a, &g.c1)) || (b && !num(b, &g.c2))) return lay_fail("col=%s: thresholds are numbers", v);
     g.color = c;
+  } else if (!strcmp(k, "graph")) {
+    char *b = strchr(v, ':');
+    g.own_graph = true;
+    g.graph_lo = g.graph_hi = 0;
+    if (!strcmp(v, "off")) return true;
+    if (b) *b++ = 0;
+    if (!b || !num(v, &g.graph_lo) || !num(b, &g.graph_hi) || !(g.graph_hi > g.graph_lo) || !isfinite(g.graph_hi - g.graph_lo))
+      return lay_fail("graph= is <low>:<high>, or off");
   } else if (!strcmp(k, "map")) {     // Adds to the list: a long one can go on several lines (+ map=...)
     for (char *save = NULL, *item = strtok_r(v, ",", &save); item; item = strtok_r(NULL, ",", &save)) {
       char *t = strchr(item, ':');
@@ -383,6 +422,10 @@ static bool gauge_finish(Gauge &g, uint16_t custom_signal, bool need_title = tru
     if (!g.own_title) strlcpy(g.title, g.b->g.title, sizeof(g.title));
   }
   if (g.decimals == 255) g.decimals = g.b ? g.b->g.decimals : 0;
+  if (g.b && !g.own_graph && g.b->graph_hi > g.b->graph_lo) {   // Its own graph, in the layout's unit
+    const float a = g.b->graph_lo * g.mul + g.add, b = g.b->graph_hi * g.mul + g.add;
+    g.graph_lo = a < b ? a : b; g.graph_hi = a < b ? b : a;
+  }
   return true;
 }
 
@@ -530,26 +573,32 @@ static bool layout_parse(char *text, Layout &out) {
 
 // Boot, before the tasks: the saved layout, or the built-in screens
 void load_layout() {
+  le = (LayoutEdit *)heap_caps_calloc(1, sizeof(LayoutEdit), MALLOC_CAP_SPIRAM);
+  if (!le) {                           // No PSRAM: the display couldn't work either
+    Serial.println("FATAL: no memory for the layout, restarting");
+    delay(1000);
+    ESP.restart();
+  }
   Preferences p;
   size_t n = 0;
   if (p.begin("glay", true)) {
-    n = p.getString("text", lay_text, sizeof(lay_text));
+    n = p.getString("text", le->text, LAYOUT_TEXT_MAX);
     p.end();
   }
   if (n) {
-    strlcpy(lay_edit, lay_text, sizeof(lay_edit));
-    if (layout_parse(lay_edit, lay)) { layout_index(); return; }
+    strlcpy(le->work, le->text, LAYOUT_TEXT_MAX);
+    if (layout_parse(le->work, lay)) { layout_index(); return; }
     Serial.printf("Saved layout not used: %s\n", lay_err);
   }
-  strlcpy(lay_text, DEFAULT_LAYOUT, sizeof(lay_text));
-  strlcpy(lay_edit, DEFAULT_LAYOUT, sizeof(lay_edit));
-  layout_parse(lay_edit, lay);
+  strlcpy(le->text, DEFAULT_LAYOUT, LAYOUT_TEXT_MAX);
+  strlcpy(le->work, DEFAULT_LAYOUT, LAYOUT_TEXT_MAX);
+  layout_parse(le->work, lay);
   layout_index();
 }
 
 static void layout_stage(const Layout &l) {
   xSemaphoreTake(display_data_mutex, portMAX_DELAY);
-  memcpy(&lay_staged, &l, sizeof(Layout));
+  memcpy(&le->staged, &l, sizeof(Layout));
   lay_pending = true;
   xSemaphoreGive(display_data_mutex);
 }
@@ -557,8 +606,8 @@ static void layout_stage(const Layout &l) {
 // layout [show] | layout keys [json] | layout begin | layout add <line> | layout check | layout commit | layout reset
 void cmd_layout(char *a, char *rest, Print &out) {
   if (!a || !strcmp(a, "show")) {
-    out.print(lay_text);
-    if (!*lay_text || lay_text[strlen(lay_text) - 1] != '\n') out.println();
+    out.print(le->text);
+    if (!*le->text || le->text[strlen(le->text) - 1] != '\n') out.println();
   } else if (!strcmp(a, "keys")) {
     bool json = rest && !strcmp(rest, "json");
     if (json) out.print("[");
@@ -571,39 +620,37 @@ void cmd_layout(char *a, char *rest, Print &out) {
     if (json) out.println("]");
   } else if (!strcmp(a, "begin")) {
     lay_edit_len = 0;
-    lay_edit[0] = 0;
+    le->edit[0] = 0;
     out.println("ok");
   } else if (!strcmp(a, "add")) {
     const char *t = rest ? rest : "";
     size_t n = strlen(t);
-    if (lay_edit_len + n + 2 > sizeof(lay_edit)) { out.println("error: the layout is too long"); return; }
-    memcpy(lay_edit + lay_edit_len, t, n);
+    if (lay_edit_len + n + 2 > LAYOUT_TEXT_MAX) { out.println("error: the layout is too long"); return; }
+    memcpy(le->edit + lay_edit_len, t, n);
     lay_edit_len += n;
-    lay_edit[lay_edit_len++] = '\n';
-    lay_edit[lay_edit_len] = 0;
+    le->edit[lay_edit_len++] = '\n';
+    le->edit[lay_edit_len] = 0;
     out.println("ok");
   } else if (!strcmp(a, "check") || !strcmp(a, "commit")) {
-    static char work[LAYOUT_TEXT_MAX];
-    strlcpy(work, lay_edit, sizeof(work));
-    if (!layout_parse(work, lay_parse)) { out.printf("error: %s\n", lay_err); return; }
+    strlcpy(le->work, le->edit, LAYOUT_TEXT_MAX);
+    if (!layout_parse(le->work, le->parse)) { out.printf("error: %s\n", lay_err); return; }
     if (!strcmp(a, "commit")) {
       Preferences p;
-      bool ok = p.begin("glay", false) && p.putString("text", lay_edit) == strlen(lay_edit);
+      bool ok = p.begin("glay", false) && p.putString("text", le->edit) == strlen(le->edit);
       p.end();
       if (!ok) { out.println("error: flash write failed"); return; }
-      strlcpy(lay_text, lay_edit, sizeof(lay_text));
-      layout_stage(lay_parse);
+      strlcpy(le->text, le->edit, LAYOUT_TEXT_MAX);
+      layout_stage(le->parse);
     }
-    if (lay_parse.nw) out.printf("ok: %u screens, %u warnings\n", (unsigned)lay_parse.n, (unsigned)lay_parse.nw);
-    else out.printf("ok: %u screens\n", (unsigned)lay_parse.n);
+    if (le->parse.nw) out.printf("ok: %u screens, %u warnings\n", (unsigned)le->parse.n, (unsigned)le->parse.nw);
+    else out.printf("ok: %u screens\n", (unsigned)le->parse.n);
   } else if (!strcmp(a, "reset")) {
     Preferences p;
     if (p.begin("glay", false)) { p.remove("text"); p.end(); }
-    strlcpy(lay_text, DEFAULT_LAYOUT, sizeof(lay_text));
-    static char work[LAYOUT_TEXT_MAX];
-    strlcpy(work, DEFAULT_LAYOUT, sizeof(work));
-    layout_parse(work, lay_parse);
-    layout_stage(lay_parse);
+    strlcpy(le->text, DEFAULT_LAYOUT, LAYOUT_TEXT_MAX);
+    strlcpy(le->work, DEFAULT_LAYOUT, LAYOUT_TEXT_MAX);
+    layout_parse(le->work, le->parse);
+    layout_stage(le->parse);
     out.println("ok: the built-in screens");
   } else {
     out.println("layout [show] | keys [json] | begin | add <line> | check | commit | reset");

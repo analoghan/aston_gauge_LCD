@@ -42,16 +42,7 @@
 // scans 360x960: the leftmost 120 columns are hidden overscan (see DISPLAY_OFFSET_X in LVGL_Driver.cpp).
 // Timing per the panel's timing diagram (360x960, pulse width 8, porches 20 both ways), which
 // matches Arduino_GFX's HD371001C40 settings.
-//
-// PANEL_TIMING_LEGACY = 1 restores the old 960x960 scan (offset 632/26) if the new timing misbehaves.
-#define PANEL_TIMING_LEGACY                       0
 
-#if PANEL_TIMING_LEGACY
-#define ESP_PANEL_LCD_WIDTH                       (960)
-#define ESP_PANEL_LCD_HEIGHT                      (960)
-#define ESP_PANEL_LCD_RGB_TIMING_FREQ_HZ          (12 * 1000 * 1000)   // ~12 Hz refresh at 960x960
-#define ESP_PANEL_LCD_RGB_BOUNCE_BUF_SIZE         (9600)               // 960 * 10
-#else
 #define ESP_PANEL_LCD_WIDTH                       (360)
 #define ESP_PANEL_LCD_HEIGHT                      (960)
 // Refresh rate = pclk / ((360+48) * (960+48)) = pclk / 411264:
@@ -60,7 +51,6 @@
 // Tested on the original board (2026-12-28): with Wi-Fi traffic the picture jumps at 18, 16 and 14 MHz, and is steady at 12.
 #define ESP_PANEL_LCD_RGB_TIMING_FREQ_HZ          (12 * 1000 * 1000)   // 18 is steady without Wi-Fi; 24 failed to boot/display
 #define ESP_PANEL_LCD_RGB_BOUNCE_BUF_SIZE         (3600)               // 360 * 10; 360*960 / 3600 = 96 (must be even)
-#endif
 
 #define ESP_PANEL_LCD_COLOR_BITS                  (16)
 #define ESP_PANEL_LCD_RGB_PIXEL_BITS              (16)    // 24 | 16
@@ -136,7 +126,6 @@ bool lcd_set_pclk_mhz(uint32_t mhz);       // from the next refresh, until the r
 uint32_t lcd_pclk_mhz();
 bool lcd_save_bounce_lines(uint32_t lines); // 10, 15 or 20: kept in flash, used from the next start
 uint32_t lcd_bounce_lines();               // in use now
-void lcd_add_window(uint16_t Xstart, uint16_t Xend, uint16_t Ystart, uint16_t Yend, uint8_t *color);
 
 // backlight
 void backlight_init();

@@ -4,8 +4,6 @@
 #include <esp_heap_caps.h>
 #include "Display_ST7701.h"
 
-#define LCD_WIDTH                     ESP_PANEL_LCD_WIDTH
-#define LCD_HEIGHT                    ESP_PANEL_LCD_HEIGHT
 #define BUFFER_FACTOR                 8                        // Draw buffer = 1/BUFFER_FACTOR of the 960x240 screen
                                                                 // 5 = ~92KB, 8 = ~58KB, 10 = ~46KB (internal RAM)
                                                                 // 8 here, not 5: linking Wi-Fi in (WifiTest.h) takes ~36KB of it

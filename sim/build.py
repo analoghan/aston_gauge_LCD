@@ -38,7 +38,7 @@ OBJ = BUILD / "obj"
 INO = next(SKETCH.glob("*.ino"))
 
 EXPORTS = ["sim_start", "sim_set_advance", "sim_advance", "sim_millis", "sim_restart_requested", "sim_fb",
-           "sim_fb_serial", "sim_backlight", "sim_can_rx", "sim_set_buttons", "sim_set_ota", "sim_serial_input",
+           "sim_fb_serial", "sim_backlight", "sim_can_rx", "sim_set_buttons", "sim_set_ota", "sim_set_reset_reason", "sim_serial_input",
            "sim_serial_take", "sim_command", "sim_prefs_dump", "sim_prefs_load", "malloc", "free"]
 
 FUNC = re.compile(r"^(?!extern\b|typedef\b|return\b|else\b|if\b|for\b|while\b|switch\b|case\b|#)"
@@ -68,7 +68,7 @@ def prepare():
     if SRC.exists():
         shutil.rmtree(SRC)
     SRC.mkdir(parents=True)
-    for name in ["Screens.cpp", "Screens.h", "Layout.h"] + [p.name for p in SKETCH.glob("aston_*.c")]:
+    for name in ["Screens.cpp", "Screens.h", "Layout.h", "RestartLog.h", "Graph.h"] + [p.name for p in SKETCH.glob("aston_*.c")]:
         shutil.copy2(SKETCH / name, SRC / name)
     shutil.copytree(SKETCH / "images", SRC / "images")
     shutil.copytree(SIM / "hw", SRC, dirs_exist_ok=True)

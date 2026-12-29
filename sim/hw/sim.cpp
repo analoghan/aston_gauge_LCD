@@ -160,7 +160,8 @@ void EspClass::restart(void) {
   for (;;) block(FOREVER, portMAX_DELAY);    // the page starts a fresh gauge
 }
 void enableLoopWDT(void) {}
-esp_reset_reason_t esp_reset_reason(void) { return 1; }   // ESP_RST_POWERON
+static int reset_reason = ESP_RST_POWERON;     // sim_set_reset_reason, before sim_start
+esp_reset_reason_t esp_reset_reason(void) { return reset_reason; }
 const char *esp_err_to_name(esp_err_t e) { return e == ESP_OK ? "ESP_OK" : e == ESP_ERR_TIMEOUT ? "ESP_ERR_TIMEOUT" : "ESP_FAIL"; }
 
 // ---- NVS --------------------------------------------------------------------------------------------------------
@@ -208,6 +209,7 @@ bool Preferences::remove(const char *key) { return nvs.erase(nvs_key(ns_, key)) 
 // ---- CAN --------------------------------------------------------------------------------------------------------
 static bool can_installed = false;
 static uint32_t pending_alerts = 0;
+uint32_t sim_can_missed = 0;
 
 bool canbus_init() {
   can_installed = true;
@@ -330,7 +332,7 @@ EMSCRIPTEN_KEEPALIVE int sim_backlight(void) { return backlight; }
 // overflow if the 64-frame queue is full)
 EMSCRIPTEN_KEEPALIVE void sim_can_rx(uint32_t id, int ext, int len, uint32_t lo, uint32_t hi) {
   if (!can_installed) return;
-  if (rxq.size() >= RXQ_LEN) { pending_alerts |= TWAI_ALERT_RX_QUEUE_FULL; return; }
+  if (rxq.size() >= RXQ_LEN) { pending_alerts |= TWAI_ALERT_RX_QUEUE_FULL; sim_can_missed++; return; }
   twai_message_t m = {};
   m.identifier = id;
   m.extd = ext ? 1 : 0;
@@ -341,6 +343,8 @@ EMSCRIPTEN_KEEPALIVE void sim_can_rx(uint32_t id, int ext, int len, uint32_t lo,
 
 // Buttons, by the original board's TCA9554 inputs P5-P8 (bit 4 = P5 ... bit 7 = P8): 1 = pressed (pulls the pin low)
 EMSCRIPTEN_KEEPALIVE void sim_set_buttons(int pressed) { buttons = (uint8_t)pressed >> 4; }   // the page: P5-P8 = bits 4-7
+
+EMSCRIPTEN_KEEPALIVE void sim_set_reset_reason(int r) { reset_reason = r; }
 
 EMSCRIPTEN_KEEPALIVE void sim_set_ota(int active, int pct, int restarting) {
   cc_ota_active = active; cc_ota_pct = (uint8_t)pct; cc_ota_restarting = restarting;
@@ -355,7 +359,7 @@ EMSCRIPTEN_KEEPALIVE const char *sim_serial_take(void) { out_buf.swap(serial_out
 EMSCRIPTEN_KEEPALIVE const char *sim_command(const char *line) {
   StringPrint p;
   std::string l(line);
-  if (l.rfind("restart", 0) == 0) { out_buf = "use the page's Restart button\n"; return out_buf.c_str(); }
+  if (l == "restart") { out_buf = "use the page's Restart button\n"; return out_buf.c_str(); }
   std::vector<char> buf(l.begin(), l.end());
   buf.push_back(0);
   command(buf.data(), p);

@@ -1,95 +1,19 @@
 #include "TCA9554PWR.h"
 
-/*****************************************************  Operation register REG   ****************************************************/   
-uint8_t i2c_read_exio(uint8_t REG)                             // Read the value of the TCA9554PWR register REG
-{
-  Wire.beginTransmission(TCA9554_ADDRESS);                
-  Wire.write(REG);                                        
-  uint8_t result = Wire.endTransmission();               
-  if (result != 0) {                                     
-    printf("The I2C transmission fails. - I2C Read EXIO\r\n");
-  }
-  Wire.requestFrom(TCA9554_ADDRESS, 1); 
-  uint8_t bitsStatus = 0xFF;                              // Default if the read fails (avoid returning garbage)
-  if (Wire.available()) {                
-    bitsStatus = Wire.read(); 
-  }                       
-  return bitsStatus;                                     
-}
-uint8_t i2c_write_exio(uint8_t REG,uint8_t Data)              // Write Data to the REG register of the TCA9554PWR
-{
-  Wire.beginTransmission(TCA9554_ADDRESS);                
-  Wire.write(REG);                                        
-  Wire.write(Data);                                       
-  uint8_t result = Wire.endTransmission();                  
-
-  if (result != 0) {    
-    printf("I2C transmission fails. - I2C Write EXIO\r\n");
-    return 1;
-  }
-  return 0;                                             
-}
-/********************************************************** Set EXIO mode **********************************************************/       
-void mode_exio(uint8_t Pin,uint8_t State)                 // Set the mode of the TCA9554PWR Pin. The default is Output mode (output mode or input mode). State: 0= Output mode 1= input mode   
-{
-  uint8_t bitsStatus = i2c_read_exio(TCA9554_CONFIG_REG);      
-  uint8_t mask = 0x01 << (Pin-1);
-  uint8_t Data = State ? (bitsStatus | mask) : (bitsStatus & ~mask);
-  uint8_t result = i2c_write_exio(TCA9554_CONFIG_REG,Data); 
-  if (result != 0) { 
-    printf("I/O Configuration Failure !!!\r\n");
-  }
-}
-void mode_exios(uint8_t PinState)                         // Set the mode of the 7 pins from the TCA9554PWR with PinState   
-{
-  uint8_t result = i2c_write_exio(TCA9554_CONFIG_REG, PinState);
-  if (result != 0) {   
-    printf("I/O Configuration Failure !!!\r\n");
-  }
-}
-/********************************************************** Read EXIO status **********************************************************/       
-uint8_t read_exio(uint8_t Pin)                            // Read the level of the TCA9554PWR Pin
-{
-  uint8_t inputBits = i2c_read_exio(TCA9554_INPUT_REG);          
-  uint8_t bitStatus = (inputBits >> (Pin-1)) & 0x01; 
-  return bitStatus;                                  
-}
-uint8_t read_exios(uint8_t REG)       // Read the level of all pins of TCA9554PWR, the default read input level state, want to get the current IO output state, pass the parameter TCA9554_OUTPUT_REG, such as read_exios(TCA9554_OUTPUT_REG);
-{
-  uint8_t inputBits = i2c_read_exio(REG);                     
-  return inputBits;     
+static bool exio_write(uint8_t reg, uint8_t data) {
+  Wire.beginTransmission(TCA9554_ADDRESS);
+  Wire.write(reg);
+  Wire.write(data);
+  if (Wire.endTransmission() == 0) return true;
+  printf("TCA9554: write to register %u failed\r\n", reg);
+  return false;
 }
 
-/********************************************************** Set the EXIO output status **********************************************************/  
-void set_exio(uint8_t Pin,uint8_t State)                  // Sets the level state of the Pin without affecting the other pins
-{
-  if(State < 2 && Pin < 8 && Pin > 0){  
-    uint8_t bitsStatus = read_exios(TCA9554_OUTPUT_REG);
-    uint8_t mask = 0x01 << (Pin-1);
-    uint8_t Data = State ? (bitsStatus | mask) : (bitsStatus & ~mask);
-    uint8_t result = i2c_write_exio(TCA9554_OUTPUT_REG,Data);  
-    if (result != 0) {                         
-      printf("Failed to set GPIO!!!\r\n");
-    }
-  }
-  else                                           
-    printf("Parameter error, please enter the correct parameter!\r\n");
-}
-void set_exios(uint8_t PinState)                          // Set 7 pins to the PinState state such as :PinState=0x23, 0010 0011 state (the highest bit is not used)
-{
-  uint8_t result = i2c_write_exio(TCA9554_OUTPUT_REG,PinState); 
-  if (result != 0) {                  
-    printf("Failed to set GPIO!!!\r\n");
-  }
-}
-/********************************************************** Flip EXIO state **********************************************************/  
-void set_toggle(uint8_t Pin)                              // Flip the level of the TCA9554PWR Pin
-{
-  uint8_t bitsStatus = read_exio(Pin);                 
-  set_exio(Pin,(bool)!bitsStatus); 
-}
-/********************************************************* TCA9554PWR Initializes the device ***********************************************************/  
-void tca9554pwr_init(uint8_t PinState)                  // Set the seven pins to PinState state, for example :PinState=0x23, 0010 0011 State  (Output mode or input mode) 0= Output mode 1= Input mode. The default value is output mode
-{                  
-  mode_exios(PinState);      
+void tca9554pwr_init(uint8_t inputs) { exio_write(TCA9554_CONFIG_REG, inputs); }
+
+void set_exio(uint8_t pin, uint8_t level) {
+  uint8_t out;
+  if (!i2c_read(TCA9554_ADDRESS, TCA9554_OUTPUT_REG, &out, 1)) out = 0xFF;   // The chip's own start-up state
+  const uint8_t mask = 1 << (pin - 1);
+  exio_write(TCA9554_OUTPUT_REG, level ? out | mask : out & ~mask);
 }

@@ -33,7 +33,7 @@ void main_scr_init(void);
 void screens_init(void);
 void init_styles(void);
 
-// Set gauge titles and reset values when the screen mode changes
+// Set gauge titles when the screen mode changes
 void update_screen_labels(const char *left_title, const char *right_title);
 
 // Replace one gauge's title while a screen is shown (for titles that follow the data)

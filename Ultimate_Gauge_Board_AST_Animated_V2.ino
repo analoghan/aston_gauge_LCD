@@ -10,7 +10,7 @@
 
 // Firmware version. The tag lets an updater check that an image is gauge firmware and read its version
 // (AstoCAN Config app, over CAN: CanConf.h).
-#define FW_VERSION_STR "1.7.0-dev1"
+#define FW_VERSION_STR "1.7.0-dev6"
 extern "C" __attribute__((used)) const char FW_TAG[] = "ASTONGAUGE-FW:AstonGauge:" FW_VERSION_STR ":";
 #if GAUGE_BOARD != GAUGE_BOARD_ORIGINAL
 extern "C" __attribute__((used)) const char HW_TAG[] = "ASTONGAUGE-HW:" BOARD_HW_ID ":";   // which board it's for (CanConf.h)
@@ -25,19 +25,29 @@ Preferences preferences;
 
 // CAN bus / watchdog state (written and read on different cores)
 volatile bool can_initiated = false;
-volatile unsigned long last_can_message_time = 0;
-volatile unsigned long last_loop_time = 0;
 uint32_t loop_gap_max_ms = 0;   // Longest time between two loop() passes since the last report. Main loop only.
-volatile uint32_t can_rx_total = 0, can_overflows = 0, can_bus_errors = 0;   // Since boot, for "status"
-#define CAN_TIMEOUT_MS 5000
-#define LOOP_TIMEOUT_MS 1000
+volatile uint32_t can_rx_total = 0, can_bus_errors = 0;   // Since boot, for "status"
 #define CAN_INIT_RETRY_MS 5000
 
 // Buttons (GaugeBoard.h)
 uint8_t buttons_last = 0;           // BTN_... bits held down at the last check
 unsigned long last_button_check = 0;
-#define BRIDGE_HOLD_MS 5000         // Hold Next this long: the Wi-Fi on or off
+#define BRIDGE_HOLD_MS 5000         // Hold Next this long: the Wi-Fi on or off. Prev or Trip switch: the status screen
 #define BUTTON_CHECK_INTERVAL_MS 50
+
+// A button held BRIDGE_HOLD_MS, once per press
+struct Hold {
+  unsigned long since = 0;          // 0: not held, or its hold is used up
+  void press(unsigned long now) { since = now ? now : 1; }
+  bool held(bool down, unsigned long now) {
+    if (!down) since = 0;
+    if (!since || now - since < BRIDGE_HOLD_MS) return false;
+    since = 0;
+    return true;
+  }
+};
+// A Next or Prev button: the press changes the screen, a hold goes back to the screen the press left
+struct ScreenKey { Hold hold; uint8_t from = 0; };
 
 // Status Icon Control
 // millis() each status was last seen active on CAN (0 = never); icon shows within ICON_TIMEOUT_MS
@@ -56,6 +66,7 @@ unsigned long main_screen_loaded_time = 0; // 0 = still on boot screen
 volatile bool headlights_on = false;
 volatile unsigned long last_lighting_time = 0;
 volatile uint8_t backlight_pct = 0;   // What set_backlight() was last given (for "status")
+bool ecu_warning_shown = false;         // The ECU's warning text is on the main screen. Main loop only
 volatile bool backlight_dirty = false; // A brightness setting changed: apply it even if day/night didn't
 
 // ECU Warning state (from 0x64C)
@@ -109,6 +120,8 @@ typedef struct {
   bool     valid;               // Received within CAN_DATA_TIMEOUT_MS (false = show "--")
   bool     updated;             // New data or validity change since the display last consumed it
   unsigned long last_update;    // millis() of last CAN update (0 = never received)
+  int32_t  lo, hi;              // Lowest and highest raw value since the graphs' last point (Graph.h)
+  bool     fresh;               // There was one
 } SignalState;
 
 // The built-in signals, then one for each gauge of the layout that shows a CAN signal (Layout.h), then two for each
@@ -214,6 +227,8 @@ typedef struct {
   GaugeDef    g;
   const char *unit;                   // What g.scale gives
   const char *what;
+  const float *limit[2];              // The settings its colors change at (NULL: none), lines on its graph
+  float       graph_lo, graph_hi;     // The scale of its graph (Graph.h); both 0: none unless the layout asks
 } BuiltinGauge;
 
 // Cruise is enabled (Cruise_Enable = Cruise Control or Speed Limit) with live 0x661 data.
@@ -233,41 +248,41 @@ static lv_color_t (*const afr_color)(float) = [](float v) {
 static const BuiltinGauge BUILTINS[] = {
   { "ect",        { "ECT °F",      SIG_COOLANT_TEMP, [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
       [](float v) { return (v < cfg.ect_cold) ? COLOR_BLUE : (v >= cfg.ect_hot) ? COLOR_RED : COLOR_WHITE; } },
-    "°F", "Coolant temperature" },
+    "°F", "Coolant temperature", { &cfg.ect_cold, &cfg.ect_hot } },
   { "oil_psi",    { "Oil PSI",     SIG_OIL_PRESS,    [](float r) { return r * 0.1f / 6.895f; }, 0,
       [](float v) { return (v > 0 && v < cfg.oil_psi_low) ? COLOR_RED : COLOR_WHITE; } },
-    "PSI", "Oil pressure" },
+    "PSI", "Oil pressure", { &cfg.oil_psi_low } },
   // AFR (Lambda × 14.7), green 12-16, red otherwise
   { "afr1",       { "AFR B1",      SIG_LAMBDA_B1,    [](float r) { return r * 0.01f * 14.7f; }, 1, afr_color },
-    "AFR", "Air/fuel ratio, bank 1" },
+    "AFR", "Air/fuel ratio, bank 1", { &cfg.afr_low, &cfg.afr_high }, 10, 18 },
   { "afr2",       { "AFR B2",      SIG_LAMBDA_B2,    [](float r) { return r * 0.01f * 14.7f; }, 1, afr_color },
-    "AFR", "Air/fuel ratio, bank 2" },
+    "AFR", "Air/fuel ratio, bank 2", { &cfg.afr_low, &cfg.afr_high }, 10, 18 },
   { "map",        { "MAP PSI",     SIG_MAP,          [](float r) { return (r * 0.1f - ambient_press_kpa) / 6.895f; }, 1, NULL }, // Absolute → gauge PSI
     "PSI", "Boost (manifold pressure above the outside air)" },
   { "speed",      { "Speed MPH",   SIG_SPEED,        [](float r) { return r * 0.1f / 1.60934f; }, 0, NULL },
     "mph", "Vehicle speed" },
   { "fuel_psi",   { "LS Fuel PSI", SIG_FUEL_PRESS,   [](float r) { return r * 0.1f / 6.895f; }, 0,
       [](float v) { return (v > 0 && v < cfg.fuel_psi_low) ? COLOR_RED : COLOR_WHITE; } },  // Low while running
-    "PSI", "Low-side fuel pressure" },
+    "PSI", "Low-side fuel pressure", { &cfg.fuel_psi_low } },
   { "inj_duty",   { "Inj Duty %",  SIG_INJ_DUTY,     [](float r) { return r; }, 0,
       [](float v) { return (v >= cfg.inj_duty_high) ? COLOR_RED : COLOR_WHITE; } },
-    "%", "Injector duty cycle" },
+    "%", "Injector duty cycle", { &cfg.inj_duty_high } },
   { "ethanol",    { "Ethanol %",   SIG_ETHANOL,      [](float r) { return r; }, 0, NULL },
     "%", "Ethanol content" },
   { "battery",    { "Battery V",   SIG_BATTERY,      [](float r) { return r * 0.1f; }, 1, NULL },
     "V", "Battery voltage" },
   { "oil_temp",   { "Oil °F",      SIG_OIL_TEMP,     [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
       [](float v) { return (v < cfg.oil_cold) ? COLOR_BLUE : (v >= cfg.oil_hot) ? COLOR_RED : COLOR_WHITE; } },
-    "°F", "Oil temperature" },
+    "°F", "Oil temperature", { &cfg.oil_cold, &cfg.oil_hot } },
   { "iat",        { "IAT °F",      SIG_IAT,          [](float r) { return r * 0.1f * 9.0f / 5.0f + 32.0f; }, 0,
       [](float v) { return (v >= cfg.iat_hot) ? COLOR_RED : COLOR_WHITE; } },
-    "°F", "Intake air temperature" },
+    "°F", "Intake air temperature", { &cfg.iat_hot } },
   { "trans_temp", { "Trans °F",    SIG_GEARBOX_TEMP, [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
       [](float v) { return (v >= cfg.trans_hot) ? COLOR_RED : COLOR_WHITE; } },
-    "°F", "Gearbox temperature" },
+    "°F", "Gearbox temperature", { &cfg.trans_hot } },
   { "fuel_temp",  { "Fuel °F",     SIG_FUEL_TEMP,    [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
       [](float v) { return (v >= cfg.fuel_temp_hot) ? COLOR_RED : COLOR_WHITE; } },
-    "°F", "Fuel temperature" },
+    "°F", "Fuel temperature", { &cfg.fuel_temp_hot } },
   { "timing",     { "Timing °",    SIG_IGN_TIMING,   [](float r) { return r * 0.1f; }, 1, NULL },
     "°", "Ignition timing" },
   // Knock retard: worst cylinder, named in the title
@@ -278,7 +293,7 @@ static const BuiltinGauge BUILTINS[] = {
         if (cyl) snprintf(buf, len, "Knock Cyl %u", (unsigned)cyl);
         else snprintf(buf, len, "Knock");
       } },
-    "°", "Knock retard, worst cylinder" },
+    "°", "Knock retard, worst cylinder", { &cfg.knock_red } },
   { "cruise",     { "Cruise",      SIG_CRUISE_ON,    [](float r) { return r; }, 0,
       [](float v) { return (v >= 1) ? COLOR_GREEN : COLOR_WHITE; },
       [](float v) { return (v >= 1) ? "On" : "Off"; } },
@@ -301,6 +316,8 @@ typedef struct {
 // Screen navigation pending flags (set from CAN task, consumed in main loop)
 volatile bool screen_next_pending = false;
 volatile bool screen_prev_pending = false;
+volatile bool nav_next_down = false;        // The keypad's Next is held
+volatile bool nav_prev_down = false;        // The keypad's Prev is held
 
 // Max recall state
 volatile bool max_recall_active = false;
@@ -337,12 +354,21 @@ bool screen_redraw_pending = false;
 #include "CanConf.h"  // Configuration and firmware updates over CAN (needs FW_VERSION_STR above)
 #include "WifiTest.h" // Wi-Fi stability test (prototype): the radio, its measurements
 #include "Bridge.h"   // Wi-Fi to CAN bridge, for the AstoCAN Config app; the Wi-Fi's remembered on/off
+#include "RestartLog.h"  // Why the gauge last started, and what was going on before
+#include "Graph.h"    // A value's last seconds, under its number
 
 // New firmware starts unconfirmed: it confirms itself after 10 s of running, or, after an update over CAN,
 // when the app confirms it (CanConf.h). A crash or a restart before that and the bootloader goes back to the
 // previous firmware. (Needs a partition scheme with two app slots, e.g. "8M with spiffs (3MB APP/1.5MB SPIFFS)".)
 // Defined here, after the types: the Arduino IDE puts its generated prototypes above the first function.
 extern "C" bool verifyRollbackLater() { return true; }
+
+// ms since a time another task writes. It's read before the clock: the other way round, a time written in between
+// would be in the future, and count as 49 days old.
+static inline uint32_t ms_since(const volatile unsigned long &t) {
+  const uint32_t then = t;
+  return (uint32_t)millis() - then;
+}
 
 // Settings from NVS (defaults for any not saved). Before the tasks start.
 void load_config() {
@@ -384,15 +410,16 @@ void load_persistent_data() {
 
 // Save values to NVS flash. Only called from periodic_save_task (Preferences is not thread-safe);
 // other code should call request_save() instead.
-void save_persistent_data(uint32_t odo, uint32_t trip1, uint32_t trip2, uint8_t mode) {
-  preferences.begin("gauge", false); // Open in read-write mode
+bool save_persistent_data(uint32_t odo, uint32_t trip1, uint32_t trip2, uint8_t mode) {
+  if (!preferences.begin("gauge", false)) return false; // Open in read-write mode
 
-  preferences.putUInt("odometer", odo);
-  preferences.putUInt("trip", trip1);
-  preferences.putUInt("trip2", trip2);
-  preferences.putUChar("screen_mode", mode);
+  bool ok = preferences.putUInt("odometer", odo) != 0;
+  ok = preferences.putUInt("trip", trip1) != 0 && ok;
+  ok = preferences.putUInt("trip2", trip2) != 0 && ok;
+  ok = preferences.putUChar("screen_mode", mode) != 0 && ok;
 
   preferences.end();
+  return ok;
 }
 
 // Ask the save task to write to NVS now instead of waiting for the next 10s check
@@ -413,6 +440,8 @@ void periodic_save_task(void *arg) {
     // Wake every 10 seconds, or early when request_save() notifies us
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10000));
 
+    restart_log_save();
+
     // Take a consistent snapshot of the counters
     portENTER_CRITICAL(&odometer_mux);
     uint32_t odo = odometer_miles;
@@ -421,10 +450,9 @@ void periodic_save_task(void *arg) {
     portEXIT_CRITICAL(&odometer_mux);
     uint8_t mode = last_screen_mode;
 
-    // Only save if values have changed
-    if (odo != last_odometer || trip1 != last_trip ||
-        trip2 != last_trip2 || mode != last_mode) {
-      save_persistent_data(odo, trip1, trip2, mode);
+    // Only save if values have changed. If it fails, the next pass tries again
+    if ((odo != last_odometer || trip1 != last_trip ||
+         trip2 != last_trip2 || mode != last_mode) && save_persistent_data(odo, trip1, trip2, mode)) {
       last_odometer = odo;
       last_trip = trip1;
       last_trip2 = trip2;
@@ -500,6 +528,8 @@ void switch_trip_display() {
 void on_main_screen_loaded() {
   Serial.printf("Boot complete, restoring mode %d\n", last_screen_mode);
   show_screen(last_screen_mode);
+  update_display_from_can_data();  // LVGL draws the screen right after this
+  update_graphs(ecu_warning_shown);
 
   force_odometer_refresh = true;  // Bypass cache — screen just loaded fresh
   update_odometer_display();
@@ -507,49 +537,31 @@ void on_main_screen_loaded() {
   main_screen_loaded_time = millis();  // Starts the startup icon display
 }
 
-// Task to calculate distance traveled and update odometer/trip
+// Adds the distance driven to the odometer and trips: the speed ten times a second, times the time that really passed
+// (a pass takes a little over 100 ms when the core is busy).
 void odometer_update_task(void *arg) {
-  const int SAMPLES_PER_SECOND = 10; // Sample every 100ms
-  uint32_t speed_samples[SAMPLES_PER_SECOND];
-  float accumulated_distance = 0.0; // Track fractional miles
-  
+  const uint32_t HUNDREDTH = 360000;     // 0.01 mile, in 0.1 mph x ms
+  uint32_t driven = 0;                   // Not added yet
+  uint32_t last = millis();
+
   while (1) {
-    // Sample speed every 100ms
-    for (int i = 0; i < SAMPLES_PER_SECOND; i++) {
-      portENTER_CRITICAL(&speed_mutex);
-      speed_samples[i] = current_speed_x10;
-      portEXIT_CRITICAL(&speed_mutex);
-      vTaskDelay(pdMS_TO_TICKS(100));
-    }
-    
-    // Calculate average speed over the last second
-    uint32_t speed_sum = 0;
-    for (int i = 0; i < SAMPLES_PER_SECOND; i++) {
-      speed_sum += speed_samples[i];
-    }
-    float avg_speed_mph = speed_sum / (float)SAMPLES_PER_SECOND / 10.0f;
-    
-    // Calculate distance traveled in this second
-    // Distance = Speed * Time
-    // Speed is in MPH, time is 1 second = 1/3600 hour
-    float distance_miles = avg_speed_mph / 3600.0;
-    
-    // Accumulate distance
-    accumulated_distance += distance_miles;
-    
-    // Update odometer and trip when we've accumulated at least 0.01 miles
-    if (accumulated_distance >= 0.01) {
-      uint32_t miles_to_add = (uint32_t)(accumulated_distance * 100); // Convert to hundredths
-      portENTER_CRITICAL(&odometer_mux);
-      odometer_miles += miles_to_add;
-      trip_miles += miles_to_add;
-      trip2_miles += miles_to_add;
-      portEXIT_CRITICAL(&odometer_mux);
-      accumulated_distance -= (miles_to_add / 100.0);
-      
-      // Trigger display update from main loop (LVGL-safe)
-      odometer_display_pending = true;
-    }
+    vTaskDelay(pdMS_TO_TICKS(100));
+    const uint32_t now = millis();
+    portENTER_CRITICAL(&speed_mutex);
+    const uint32_t speed = current_speed_x10;
+    portEXIT_CRITICAL(&speed_mutex);
+    driven += speed * (now - last);
+    last = now;
+    if (driven < HUNDREDTH) continue;
+
+    const uint32_t add = driven / HUNDREDTH;
+    driven -= add * HUNDREDTH;
+    portENTER_CRITICAL(&odometer_mux);
+    odometer_miles = odometer_miles + add;
+    trip_miles = trip_miles + add;
+    trip2_miles = trip2_miles + add;
+    portEXIT_CRITICAL(&odometer_mux);
+    odometer_display_pending = true;     // Shown by the main loop (LVGL)
   }
 }
 
@@ -593,29 +605,6 @@ void delayed_can_init_task(void *arg)
   vTaskDelete(NULL);
 }
 
-// Logs warnings only. The reset on a hung loop comes from the ESP task watchdog (enableLoopWDT in setup).
-void health_monitor_task(void *arg) {
-  vTaskDelay(pdMS_TO_TICKS(10000));
-
-  Serial.println("Health monitor task started");
-  
-  while (1) {
-    unsigned long now = millis();
-    
-    if (now - last_loop_time > LOOP_TIMEOUT_MS) {
-      Serial.printf("WARNING: Main loop appears frozen! Last run: %lu ms ago\n", now - last_loop_time);
-    }
-    
-    if (can_initiated && last_can_message_time > 0) {
-      if (now - last_can_message_time > CAN_TIMEOUT_MS) {
-        Serial.println("WARNING: No CAN messages received recently.");
-      }
-    }
-    
-    vTaskDelay(pdMS_TO_TICKS(2000));
-  }
-}
-
 // Big-endian 16-bit value from two CAN bytes (M1 signals are Motorola byte order)
 static inline uint16_t be16(const uint8_t *bytes) {
   return ((uint16_t)bytes[0] << 8) | bytes[1];
@@ -625,6 +614,9 @@ static inline uint16_t be16(const uint8_t *bytes) {
 void update_signal(int id, int32_t raw, unsigned long now) {
   SignalState &sig = signals[id];
   if (sig.last_update == 0 || raw > sig.max) sig.max = raw;  // First reading seeds the peak (may be negative)
+  if (!sig.fresh || raw < sig.lo) sig.lo = raw;
+  if (!sig.fresh || raw > sig.hi) sig.hi = raw;
+  sig.fresh = true;
   sig.raw = raw;
   sig.valid = true;
   sig.updated = true;
@@ -657,9 +649,7 @@ void receive_can_task(void *arg) {
   Serial.println("CAN receive task starting...");
   
   uint32_t alerts;
-  uint32_t msg_count = 0;
-  uint32_t overflow_count = 0;
-  uint32_t bus_error_count = 0;
+  uint32_t stats_rx = 0;
   uint32_t last_stats_time = millis();
   bool bus_recovering = false;
 
@@ -688,30 +678,26 @@ void receive_can_task(void *arg) {
 
     if (alerts & TWAI_ALERT_BUS_ERROR) {
       // Individual bus errors are handled by the controller; just count them
-      bus_error_count++;
-      can_bus_errors++;
-    }
-
-    if (alerts & TWAI_ALERT_RX_QUEUE_FULL) {
-      // Frames were dropped by the driver; the queued ones are still good, so keep reading
-      overflow_count++;
-      can_overflows++;
+      can_bus_errors = can_bus_errors + 1;
     }
 
     // Blocks up to 10ms when the queue is empty, which also yields to other core 0 tasks
-    twai_message_t message;
+    twai_message_t message = {};
     esp_err_t err = can_receive(&message, pdMS_TO_TICKS(10));
     
     if (err == ESP_OK) {
-      msg_count++;
-      can_rx_total++;
+      can_rx_total = can_rx_total + 1;
       bridge_frame(message);
       if (cc_from_rx(message)) continue;  // AstoCAN configuration frame (29-bit, prefix 0x1FFA): CanConf task
       unsigned long now_msg = millis(); // Capture time once, outside any critical section
-      last_can_message_time = now_msg;
-      
+
+      // The values below are in 11-bit data frames, and whole: the M1 always sends 8 bytes
+      const uint32_t id = message.identifier;
+      const uint8_t need = id == 0x6F1 ? 1 : id == 0x17C ? 2 : id == 0x6A8 ? 6 : 8;
+      const bool ours = !message.extd && !message.rtr && message.data_length_code >= need;
+
       xSemaphoreTake(display_data_mutex, portMAX_DELAY);
-      switch (message.identifier) {
+      if (ours) switch (id) {
         // ---- M1 ECU native messages ----
 
         case 0x640:
@@ -807,6 +793,8 @@ void receive_can_task(void *arg) {
           }
           nav_next_last = nav_next;
           nav_prev_last = nav_prev;
+          nav_next_down = nav_next;
+          nav_prev_down = nav_prev;
 
           // Peak recall button: byte 1, bit 6 (1 = pressed, 0 = released)
           last_keypad_time = now_msg;
@@ -891,10 +879,8 @@ void receive_can_task(void *arg) {
 
         case 0x6F1:
           // Aston CAN BCM BodyLightingStatus: Headlamp_Dip_On = B0 bit 1
-          if (message.data_length_code >= 1) {
-            headlights_on = (message.data[0] >> 1) & 0x01;
-            last_lighting_time = now_msg;
-          }
+          headlights_on = (message.data[0] >> 1) & 0x01;
+          last_lighting_time = now_msg;
           break;
 
         case 0x6A8: {
@@ -904,11 +890,11 @@ void receive_can_task(void *arg) {
           break;
         }
       }
-      layout_decode(message, now_msg);  // The layout's own CAN signals (any id, also those above)
+      if (!message.rtr) layout_decode(message, now_msg);  // The layout's own CAN signals (any id, also those above)
       xSemaphoreGive(display_data_mutex);
 
       // Update current_speed_x10 outside the critical section (avoids nested lock with speed_mutex)
-      if (message.identifier == 0x659) {
+      if (ours && id == 0x659) {
         uint16_t spd_raw = be16(&message.data[4]);
         portENTER_CRITICAL(&speed_mutex);
         // raw is 0.1 km/h, so raw / 1.60934 = tenths of MPH
@@ -917,9 +903,10 @@ void receive_can_task(void *arg) {
       }
 
       if (millis() - last_stats_time > 10000) {
-        Serial.printf("CAN: %lu msgs, %lu overflows, %lu bus errors\n", msg_count, overflow_count, bus_error_count);
+        Serial.printf("CAN: %lu msgs, %lu missed, %lu bus errors\n", (unsigned long)(can_rx_total - stats_rx),
+                      (unsigned long)can_missed_count(), (unsigned long)can_bus_errors);
         last_stats_time = millis();
-        msg_count = 0;
+        stats_rx = can_rx_total;
       }
 
     } else if (err != ESP_ERR_TIMEOUT) {
@@ -991,9 +978,9 @@ void update_display_from_can_data(void) {
   static uint8_t last_mode = 255;
   const unsigned long UPDATE_INTERVAL_MS = 100;
   
-  unsigned long now = millis();
-  if (now - last_update_time < UPDATE_INTERVAL_MS) return;
-  last_update_time = now;
+  // A new screen is filled in at once: the loop runs this before LVGL draws
+  if (millis() - last_update_time < UPDATE_INTERVAL_MS && !screen_redraw_pending) return;
+  last_update_time = millis();
 
   // A new layout (the "layout" command), or "screen <n>": before reading the mode
   if (layout_take()) {
@@ -1031,6 +1018,7 @@ void update_display_from_can_data(void) {
 
   // --- Snapshot signals under mutex, no nested locks ---
   xSemaphoreTake(display_data_mutex, portMAX_DELAY);
+  const unsigned long now = millis();   // Holding the mutex: read earlier, a frame since then would count as very old
 
   // Peak recall state is shared with the CAN task's 0x17C handler, so it's only changed under the mutex.
   // Treat the peak recall button as released if the keypad stops sending while it was held
@@ -1112,6 +1100,7 @@ void show_screen(uint8_t mode) {
   if (!screen_available(mode)) mode = lay.cruise == 0 ? 1 : 0; // Guard against a bad or unavailable saved value
   current_screen_mode = mode;
   screen_redraw_pending = true;
+  gr_redraw = true;
   update_screen_labels(lay.s[mode].left.title, lay.s[mode].right.title);
   if (!lay.s[mode].cruise) {
     last_screen_mode = mode;
@@ -1128,6 +1117,20 @@ void change_screen(int delta) {
   }
   show_screen(new_mode);
   Serial.printf("Screen changed to mode %d\n", new_mode);
+}
+
+// A press of Next or Prev puts a box or an alert away, or else changes the screen
+void screen_key_press(ScreenKey &k, int delta, unsigned long now) {
+  k.from = current_screen_mode;
+  k.hold.press(now);
+  if (!box_dismiss() && !warn_dismiss()) change_screen(delta);
+}
+
+// True once when it has been held long enough, back on the screen the press left
+bool screen_key_held(ScreenKey &k, bool down, unsigned long now) {
+  if (!k.hold.held(down, now)) return false;
+  if (current_screen_mode != k.from && screen_available(k.from)) show_screen(k.from);
+  return true;
 }
 
 void setup(void) {
@@ -1148,6 +1151,7 @@ void setup(void) {
   load_persistent_data();
   load_config();
   load_layout();
+  restart_log_begin();
   cc_load();  // Before the CAN tasks: the receive task hands it frames
   Serial.println("2: NVS loaded");
   
@@ -1166,12 +1170,12 @@ void setup(void) {
   esp_reset_reason_t reason = esp_reset_reason();
   Serial.printf("Reset reason: %d\n", reason);
 
-  xTaskCreatePinnedToCore(receive_can_task, "RX_CAN", 4096, NULL, 1, NULL, 0);  // Core 0, priority 1
+  // Core 0, above our other tasks there (updates, saving, Wi-Fi requests), so they can't make it miss frames
+  xTaskCreatePinnedToCore(receive_can_task, "RX_CAN", 4096, NULL, 5, NULL, 0);
   xTaskCreatePinnedToCore(delayed_can_init_task, "Init_CAN", 4096, NULL, 1, NULL, 1);  
 #if BOARD_HAS_CAN2
   xTaskCreatePinnedToCore(can2_task, "RX_CAN2", 4096, NULL, 1, NULL, 0);
 #endif
-  xTaskCreatePinnedToCore(health_monitor_task, "Monitor", 4096, NULL, 1, NULL, 0);
   xTaskCreatePinnedToCore(periodic_save_task, "Save_NVS", 4096, NULL, 1, &save_task_handle, 0);
   xTaskCreatePinnedToCore(odometer_update_task, "Odometer", 4096, NULL, 1, NULL, 0);
   xTaskCreatePinnedToCore(cc_task, "CanConf", 8192, NULL, 1, NULL, 0);  // Configuration and updates over CAN
@@ -1190,11 +1194,9 @@ void update_ecu_warnings() {
   static uint8_t last_flags = 0;
   static bool last_warning_active = false;
   
-  unsigned long now = millis();
-  
   // Timeout: clear warnings if no 0x64C message received recently
   uint8_t flags = ecu_warning_flags;
-  if (last_warning_time > 0 && (now - last_warning_time > WARNING_TIMEOUT_MS)) {
+  if (last_warning_time > 0 && ms_since(last_warning_time) > WARNING_TIMEOUT_MS) {
     flags = 0;
   }
   
@@ -1236,6 +1238,7 @@ void update_ecu_warnings() {
   
   last_flags = flags;
   last_warning_active = warning_active;
+  ecu_warning_shown = warning_active;
 }
 
 // Dim the backlight while the headlights are on (0x6F1 Headlamp_Dip_On).
@@ -1271,8 +1274,8 @@ void set_icon_visible(lv_obj_t *obj, bool show, int8_t &last) {
 }
 
 // True if a status was seen on CAN within ICON_TIMEOUT_MS
-bool status_recent(unsigned long last_seen, unsigned long now) {
-  return last_seen != 0 && (now - last_seen < ICON_TIMEOUT_MS);
+bool status_recent(const volatile unsigned long &last_seen) {
+  return last_seen != 0 && ms_since(last_seen) < ICON_TIMEOUT_MS;
 }
 
 // Update status icon visibility
@@ -1289,10 +1292,10 @@ void update_status_icons() {
   bool startup = (now - main_screen_loaded_time < ICON_STARTUP_SHOW_MS);
 
   set_icon_visible(cruise_control_img,        startup || cruise_available,                             cruise_shown); // 0x661 Cruise_Enable
-  set_icon_visible(tcs_img,                   startup || status_recent(last_tcs_time, now),            tcs_shown);
-  set_icon_visible(launch_img,                startup || status_recent(last_launch_time, now),         launch_shown);
-  set_icon_visible(two_step_img,              startup || status_recent(last_two_step_time, now),       two_step_shown);
-  set_icon_visible(exhaust_bypass_img,        startup || status_recent(last_exhaust_bypass_time, now), exhaust_bypass_shown);
+  set_icon_visible(tcs_img,                   startup || status_recent(last_tcs_time),            tcs_shown);
+  set_icon_visible(launch_img,                startup || status_recent(last_launch_time),         launch_shown);
+  set_icon_visible(two_step_img,              startup || status_recent(last_two_step_time),       two_step_shown);
+  set_icon_visible(exhaust_bypass_img,        startup || status_recent(last_exhaust_bypass_time), exhaust_bypass_shown);
 
   // Peak recall icon swaps image between recall and clear modes
   bool show_peak_recall = startup || max_recall_active;
@@ -1339,7 +1342,7 @@ void report_memory() {
 }
 
 void loop(void) {
-  static unsigned long last_lvgl_time = 0;
+  static unsigned long last_lvgl_time = 0, last_loop_time = 0;
   const unsigned long LVGL_INTERVAL_MS = 16; // Run LVGL at ~60Hz
   
   unsigned long now = millis();
@@ -1348,14 +1351,19 @@ void loop(void) {
   
   // CAN-triggered screen navigation (next screen: bit 4, prev screen: bit 5 of 0x17C byte 1)
   // A press while a warning's alert is up only puts the alert away
+  // Held: Next turns the Wi-Fi on or off, as the gauge's own button does; Prev shows the status screen
+  static ScreenKey key_next, key_prev;
+  const bool keypad = ms_since(last_keypad_time) <= KEYPAD_TIMEOUT_MS;   // Gone quiet: nothing is held
   if (screen_next_pending) {
     screen_next_pending = false;
-    if (!warn_dismiss()) change_screen(+1);
+    screen_key_press(key_next, +1, now);
   }
+  if (screen_key_held(key_next, nav_next_down && keypad, now)) bridge_button();
   if (screen_prev_pending) {
     screen_prev_pending = false;
-    if (!warn_dismiss()) change_screen(-1);
+    if (!status_dismiss()) screen_key_press(key_prev, -1, now);   // A press that closed the status doesn't reopen it
   }
+  if (screen_key_held(key_prev, nav_prev_down && keypad, now)) status_show();
   
   // Check if odometer display update is pending
   if (odometer_display_pending) {
@@ -1371,26 +1379,27 @@ void loop(void) {
       const uint8_t hit = pressed & ~buttons_last;
       buttons_last = pressed;
       if (hit) Serial.printf("Button press: 0x%X\n", hit);
-      // Next: a press changes the screen (or puts the Wi-Fi box away); held BRIDGE_HOLD_MS it turns the Wi-Fi bridge
-      // on or off, and goes back to the screen the press left
-      static unsigned long next_since = 0;
-      static uint8_t next_from = 0;
-      static bool next_held = false;
-      if (hit & BTN_NEXT_SCREEN) {
-        next_since = now;
-        next_from = current_screen_mode;
-        next_held = false;
-        if (!bridge_box_dismiss() && !warn_dismiss()) change_screen(+1);
-      } else if ((pressed & BTN_NEXT_SCREEN) && next_since && !next_held && now - next_since >= BRIDGE_HOLD_MS) {
-        next_held = true;
-        if (current_screen_mode != next_from && screen_available(next_from)) show_screen(next_from);
-        bridge_button();
-      }
+      static ScreenKey next;
+      if (hit & BTN_NEXT_SCREEN) screen_key_press(next, +1, now);
+      if (screen_key_held(next, pressed & BTN_NEXT_SCREEN, now)) bridge_button();
       if (hit & BTN_TRIP_RESET) reset_current_trip();
-      if (hit & BTN_TRIP_SWITCH) switch_trip_display();
+      // Trip switch: held it shows the status screen, and undoes the press
+      static Hold trip;
+      if ((hit & BTN_TRIP_SWITCH) && !status_dismiss()) {
+        switch_trip_display();
+        trip.press(now);
+      }
+      if (trip.held(pressed & BTN_TRIP_SWITCH, now)) {
+        switch_trip_display();
+        status_show();
+      }
     }
   }
   
+  // Update data values: before LVGL, so a new screen is never drawn without them
+  update_display_from_can_data();
+  update_graphs(ecu_warning_shown);
+
   // Run LVGL timer handler at consistent intervals
   if (now - last_lvgl_time >= LVGL_INTERVAL_MS) {
     if (wifi_redraw) lv_obj_invalidate(lv_screen_active());  // Stability test: the most display load there is
@@ -1417,12 +1426,13 @@ void loop(void) {
   start_saved_wifi();
   update_bridge_overlay();
 
+  // The gauge's own state, after a long press of Prev; and its notes for the restart log
+  update_status_overlay();
+  restart_log_tick(bridge_on() && bridge_wifi() == BR_WIFI_ON, current_speed_x10 / 10);
+
   // USB console: the same commands as over CAN
   serial_console();
   
-  // Update data values
-  update_display_from_can_data();
-
   report_memory();
 
   // Small delay to prevent CPU hogging, but don't block LVGL timing
@@ -1565,6 +1575,26 @@ static void print_warnings_json(Print &out) {
   if (warn_shown >= 0 && warn_shown < lay.nw) out.printf(",\"alert\":\"%s\"", lay.w[warn_shown].v.title);
 }
 
+// A black box over one gauge (the bezel hides the middle), with centred text
+static lv_obj_t *gauge_box(bool right, int line_space, lv_obj_t **label) {
+  lv_obj_t *box = lv_obj_create(lv_layer_top());
+  lv_obj_set_size(box, 348, 238);
+  lv_obj_set_pos(box, right ? 582 : 0, 2);
+  lv_obj_set_style_bg_color(box, COLOR_BLACK, 0);
+  lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+  lv_obj_set_style_border_color(box, COLOR_WHITE, 0);
+  lv_obj_set_style_border_width(box, 2, 0);
+  lv_obj_set_style_radius(box, 12, 0);
+  lv_obj_set_style_pad_all(box, 4, 0);
+  lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
+  *label = lv_label_create(box);
+  lv_obj_set_style_text_color(*label, COLOR_WHITE, 0);
+  lv_obj_set_style_text_font(*label, &aston_28, 0);
+  lv_obj_set_style_text_align(*label, LV_TEXT_ALIGN_CENTER, 0);
+  lv_obj_set_style_text_line_space(*label, line_space, 0);
+  return box;
+}
+
 // ============================================================================
 // FIRMWARE UPDATE OVERLAY
 // ============================================================================
@@ -1577,23 +1607,7 @@ void update_ota_overlay() {
 
   int16_t want = cc_ota_restarting ? 101 : cc_ota_active ? cc_ota_pct : -1;
   if (want == shown) return;
-  if (!box) {
-    box = lv_obj_create(lv_layer_top());
-    lv_obj_set_size(box, 348, 238);           // Over the left gauge (the bezel hides the middle)
-    lv_obj_set_pos(box, 0, 2);
-    lv_obj_set_style_bg_color(box, COLOR_BLACK, 0);
-    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(box, COLOR_WHITE, 0);
-    lv_obj_set_style_border_width(box, 2, 0);
-    lv_obj_set_style_radius(box, 12, 0);
-    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
-    label = lv_label_create(box);
-    lv_obj_set_style_text_color(label, COLOR_WHITE, 0);
-    lv_obj_set_style_text_font(label, &aston_28, 0);
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_line_space(label, 12, 0);
-    lv_obj_center(label);
-  }
+  if (!box) box = gauge_box(false, 12, &label);
   if (want < 0) {
     lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN);
   } else {
@@ -1602,6 +1616,7 @@ void update_ota_overlay() {
     else snprintf(text, sizeof(text), "Updating firmware\n%d%%", want);
     lv_label_set_text(label, text);
     lv_obj_center(label);
+    lv_obj_move_foreground(box);                // Over a warning's alert, too
     lv_obj_clear_flag(box, LV_OBJ_FLAG_HIDDEN);
   }
   shown = want;
@@ -1634,6 +1649,7 @@ bool bridge_box_dismiss() {
 // The button was held.
 void bridge_button() {
   if (cc_ota_active || cc_ota_restarting) return;
+  status_dismiss();
   char on[] = "bridge on", off[] = "bridge off";
   if (bridge_on()) {
     run_command(off, Serial);
@@ -1674,27 +1690,88 @@ void update_bridge_overlay() {
   }
   if (!strcmp(text, shown)) return;
   strlcpy(shown, text, sizeof(shown));
-  if (!box) {
-    box = lv_obj_create(lv_layer_top());
-    lv_obj_set_size(box, 348, 238);           // Over the left gauge (the bezel hides the middle)
-    lv_obj_set_pos(box, 0, 2);
-    lv_obj_set_style_bg_color(box, COLOR_BLACK, 0);
-    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(box, COLOR_WHITE, 0);
-    lv_obj_set_style_border_width(box, 2, 0);
-    lv_obj_set_style_radius(box, 12, 0);
-    lv_obj_clear_flag(box, LV_OBJ_FLAG_SCROLLABLE);
-    label = lv_label_create(box);
-    lv_obj_set_style_text_color(label, COLOR_WHITE, 0);
-    lv_obj_set_style_text_font(label, &aston_28, 0);
-    lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_line_space(label, 12, 0);
-  }
+  if (!box) box = gauge_box(false, 12, &label);
   if (!text[0]) { lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN); return; }
   lv_label_set_text(label, text);
   lv_obj_center(label);
   lv_obj_move_foreground(box);
   lv_obj_clear_flag(box, LV_OBJ_FLAG_HIDDEN);
+}
+
+// ============================================================================
+// STATUS SCREEN
+// ============================================================================
+// The gauge's own state over both gauges, after a long press of the keypad's Prev or the Trip switch button: the last
+// restart on the left, Wi-Fi, battery, CAN and memory on the right. Main loop only (LVGL).
+
+#define STATUS_MS 120000                   // Time to type the password
+static unsigned long status_until = 0;     // 0 = not shown
+
+bool status_dismiss() {
+  if (!status_until) return false;
+  status_until = 0;
+  return true;
+}
+
+// A button press puts either box away
+bool box_dismiss() {
+  const bool status = status_dismiss(), wifi = bridge_box_dismiss();
+  return status || wifi;
+}
+
+void status_show() {
+  if (cc_ota_active || cc_ota_restarting) return;
+  bridge_box_dismiss();
+  status_until = millis() + STATUS_MS;
+  if (!status_until) status_until = 1;
+}
+
+// frames_s: -1 = not measured yet
+static void status_right_text(char *out, size_t n, int32_t frames_s) {
+  char wifi[128], batt[24] = "Battery --", can[32] = "CAN --";
+  if (!bridge_on()) strlcpy(wifi, "Wi-Fi off", sizeof(wifi));
+  else if (bridge_wifi() != BR_WIFI_ON) strlcpy(wifi, "Wi-Fi starting...", sizeof(wifi));
+  else snprintf(wifi, sizeof(wifi), "Wi-Fi on%s\n%s\n%s%s", bridge_connected() ? ", app connected" : "", bridge_network(),
+                car_moving() || strlen(bridge_password()) > 14 ? "" : "Password ",
+                car_moving() ? "(password when parked)" : bridge_password());
+  xSemaphoreTake(display_data_mutex, portMAX_DELAY);
+  const bool known = signals[SIG_BATTERY].valid;
+  const int v = signals[SIG_BATTERY].raw;
+  xSemaphoreGive(display_data_mutex);
+  if (known) snprintf(batt, sizeof(batt), "Battery %d.%d V", v / 10, v % 10);
+  if (frames_s == 0) strlcpy(can, "CAN: nothing received", sizeof(can));
+  if (frames_s > 0) snprintf(can, sizeof(can), "CAN %ld frames/s", (long)frames_s);
+  snprintf(out, n, "%s\n%s\n%s\nMemory free %u KB", wifi, batt, can, (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
+}
+
+void update_status_overlay() {
+  static lv_obj_t *box[2] = { NULL, NULL }, *label[2] = { NULL, NULL };
+  static bool shown = false;
+  static unsigned long drawn = 0;
+  static uint32_t rx = 0;
+  const unsigned long now = millis();
+
+  // An alert or an update needs the screen more
+  if (status_until && ((int32_t)(now - status_until) >= 0 || warn_shown >= 0 || cc_ota_active || cc_ota_restarting)) status_until = 0;
+  if (!status_until) {
+    if (shown) for (int k = 0; k < 2; k++) lv_obj_add_flag(box[k], LV_OBJ_FLAG_HIDDEN);
+    shown = false;
+    return;
+  }
+  if (shown && now - drawn < 1000) return;
+  const uint32_t total = can_rx_total;
+  const int32_t rate = shown ? (int32_t)((uint64_t)(total - rx) * 1000 / (now - drawn)) : -1;   // Needs a second
+  rx = total;
+  char text[256];
+  for (int k = 0; k < 2; k++) {
+    if (!box[k]) box[k] = gauge_box(k == 1, 4, &label[k]);
+    if (k) status_right_text(text, sizeof(text), rate); else restart_log_text(text, sizeof(text));
+    lv_label_set_text(label[k], text);
+    lv_obj_center(label[k]);
+    if (!shown) { lv_obj_move_foreground(box[k]); lv_obj_clear_flag(box[k], LV_OBJ_FLAG_HIDDEN); }
+  }
+  shown = true;
+  drawn = now;
 }
 
 // ============================================================================
@@ -1735,6 +1812,7 @@ static void print_status(Print &out, bool json) {
   unsigned long seen = last_lighting_time;
   bool night = headlights_on && seen != 0 && (millis() - seen < LIGHTING_TIMEOUT_MS);
 
+  const uint32_t missed = can_initiated ? can_missed_count() : 0;   // JSON "overflows", as the app knows it
 #if BOARD_HAS_CAN2
   uint32_t can2_missed = 0, can2_errors = 0;
 #endif
@@ -1743,7 +1821,7 @@ static void print_status(Print &out, bool json) {
                "\"headlights\":%s,\"backlight\":%u,\"can\":{\"on\":%s,\"rx\":%lu,\"overflows\":%lu,\"busErrors\":%lu},\"values\":[",
                FW_VERSION_STR, millis() / 1000, (unsigned)current_screen_mode, (unsigned)(ng / 2), odo / 100.0, t1 / 100.0, t2 / 100.0,
                night ? "true" : "false", (unsigned)backlight_pct, can_initiated ? "true" : "false",
-               (unsigned long)can_rx_total, (unsigned long)can_overflows, (unsigned long)can_bus_errors);
+               (unsigned long)can_rx_total, (unsigned long)missed, (unsigned long)can_bus_errors);
     for (uint8_t i = 0; i < ng; i++) {
       out.printf("%s{\"title\":\"%s\",\"screen\":%u,\"value\":", i ? "," : "", g[i].title, g[i].screen);
       if (g[i].valid) print_value(out, g[i].value, g[i].decimals); else out.print("null");
@@ -1763,8 +1841,8 @@ static void print_status(Print &out, bool json) {
   out.printf("Aston Gauge %s, up %lu s, screen %u\n", FW_VERSION_STR, millis() / 1000, (unsigned)current_screen_mode);
   out.printf("Odometer %.2f mi, trip 1 %.2f, trip 2 %.2f\n", odo / 100.0, t1 / 100.0, t2 / 100.0);
   out.printf("Backlight %u %% (%s)\n", (unsigned)backlight_pct, night ? "headlights on" : "day");
-  out.printf("CAN %s: %lu frames, %lu overflows, %lu bus errors\n", can_initiated ? "on" : "starting",
-             (unsigned long)can_rx_total, (unsigned long)can_overflows, (unsigned long)can_bus_errors);
+  out.printf("CAN %s: %lu frames, %lu missed, %lu bus errors\n", can_initiated ? "on" : "starting",
+             (unsigned long)can_rx_total, (unsigned long)missed, (unsigned long)can_bus_errors);
 #if BOARD_HAS_CAN2
   can2_counts(&can2_missed, &can2_errors);
   out.printf("CAN2 %s: %lu frames, %lu overflows, %lu bus errors\n", can2_started ? "listening" : "starting",
@@ -1839,6 +1917,7 @@ void command(char *line, Print &out) {
                 "  screen [<n>]             the screen shown, or show screen n\n"
                 "  wifi [on|off|...]        Wi-Fi (remembered): state, password, measurements\n"
                 "  bridge                   the app's connection over Wi-Fi: on with the Wi-Fi\n"
+                "  restarts [clear]         why the gauge last started, and the battery before\n"
                 "  version | canconf [...] | restart");
   } else if (!strcmp(cmd, "version")) {
     out.println("Aston Gauge " FW_VERSION_STR " (board: " BOARD_NAME ")");
@@ -1883,6 +1962,8 @@ void command(char *line, Print &out) {
     // One switch for the Wi-Fi and the bridge, remembered (Bridge.h)
     if (a && (!strcmp(a, "on") || !strcmp(a, "off"))) cmd_bridge(a, rest, out);
     else cmd_wifi(a, rest, out);
+  } else if (!strcmp(cmd, "restarts")) {
+    cmd_restarts(a, out);
   } else if (!strcmp(cmd, "bridge")) {
     cmd_bridge(a, rest, out);
   } else if (!strcmp(cmd, "restart")) {

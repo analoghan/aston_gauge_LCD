@@ -55,6 +55,8 @@ extern EspClass ESP;
 void enableLoopWDT(void);
 
 typedef int esp_reset_reason_t;
+enum { ESP_RST_POWERON = 1, ESP_RST_SW = 3, ESP_RST_PANIC, ESP_RST_INT_WDT, ESP_RST_TASK_WDT, ESP_RST_WDT, ESP_RST_BROWNOUT = 9 };
+#define RTC_NOINIT_ATTR                      // no memory survives the preview's restart: as after a power-off
 esp_reset_reason_t esp_reset_reason(void);
 
 typedef int esp_err_t;

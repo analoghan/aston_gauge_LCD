@@ -245,18 +245,10 @@ void main_scr_init(void) {
   lv_obj_add_event_cb(main_scr, main_scr_loaded_cb, LV_EVENT_SCREEN_LOADED, NULL);
 }
 
-// Set the gauge titles (from the SCREENS table in the sketch) and reset values for a new screen
+// Set the gauge titles for a new screen. Its values and colors: update_display_from_can_data(), before LVGL draws
 void update_screen_labels(const char *left_title, const char *right_title) {
   lv_label_set_text_static(left_title_label, left_title);
   lv_label_set_text_static(right_title_label, right_title);
-  
-  // Reset value labels to 0 when changing modes
-  lv_label_set_text(left_label_value, "   0");
-  lv_label_set_text(right_label_value, "   0");
-  
-  // Reset colors to white
-  lv_obj_set_style_text_color(left_label_value, lv_color_make(255, 255, 255), LV_PART_MAIN);
-  lv_obj_set_style_text_color(right_label_value, lv_color_make(255, 255, 255), LV_PART_MAIN);
 }
 
 // Replace one gauge's title (right = right-hand gauge). LVGL copies the text.

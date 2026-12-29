@@ -16,13 +16,8 @@
 // Physical display offset (where to position the virtual display on the physical panel).
 // The panel scans 360 columns; the first 120 are hidden overscan, so the visible 240 start at 120.
 // If the image is shifted on the glass, adjust these.
-#if PANEL_TIMING_LEGACY
-#define DISPLAY_OFFSET_X 632  // found by trial with the old 960x960 scan
-#define DISPLAY_OFFSET_Y 26
-#else
 #define DISPLAY_OFFSET_X 120  // short axis of the panel (up/down as mounted)
 #define DISPLAY_OFFSET_Y 26   // long axis (left/right as mounted); larger moves the UI right
-#endif
 
 // Size of the draw buffer in BYTES (RGB565 = 2 bytes/pixel). LVGL 9's lv_display_set_buffers takes bytes.
 #define LVGL_BUF_BYTES ((LVGL_WIDTH * LVGL_HEIGHT * 2) / BUFFER_FACTOR)
