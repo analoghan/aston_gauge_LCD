@@ -103,6 +103,17 @@ Priority, highest first:
 7. Crankcase pressure
 8. Engine speed
 
+## Low Battery Notice (from 1.8.0)
+
+A box over the left gauge when the ECU's battery voltage (0x649) has been low for 10 s:
+
+| | Below | Setting |
+|---|---|---|
+| **Battery low**, engine off | 11.8 V | `batt_low` |
+| **Battery not charging**, engine running (400 rpm or more, for 20 s) | 12.8 V | `batt_run_low` |
+
+It goes after 15 s, with a button press, or when the voltage is back, and returns every 5 minutes while it lasts. The starter doesn't set it off. ECU warnings, the layout's warnings, updates, the status screen and the Wi-Fi box come first. 0 turns either off. Without an engine speed (0x640) the engine counts as off.
+
 ## Status Icons
 
 | Icon | CAN ID | Signal | Behavior |
@@ -123,7 +134,7 @@ The TWAI controller accepts all IDs. Filtering is done in software in `receive_c
 | ID | Signals used | Scaling |
 |----|--------------|---------|
 | 0x17C | Keypad: next / previous screen, peak recall | bit flags (see Controls) |
-| 0x640 | Inlet_Manifold_Pressure (B2-3), Inlet_Air_Temperature (B4-5, signed) | ×0.1 kPa absolute, ×0.1 °C |
+| 0x640 | Engine_Speed (B0-1), Inlet_Manifold_Pressure (B2-3), Inlet_Air_Temperature (B4-5, signed) | ×1 rpm, ×0.1 kPa absolute, ×0.1 °C |
 | 0x642 | Ignition_Timing (B4-5, signed) | ×0.1 ° |
 | 0x641 | Fuel_Pressure_Sensor (B4-5), Fuel_Injector_Primary_Duty_Cycle (B6) | ×0.1 kPa, ×1 % |
 | 0x644 | Engine_Oil_Pressure (B6-7) | ×0.1 kPa |
@@ -163,6 +174,7 @@ Changed from the AstoCAN Config app's gauge page, or with `set` on the console; 
 | `trans_hot` | 250 °F | Gearbox temp: red at or above |
 | `fuel_temp_hot` | 140 °F | Fuel temp: red at or above |
 | `knock_red` | 1.0 ° | Knock retard: red at or above |
+| `batt_low`, `batt_run_low` | 11.8, 12.8 V | Low battery notice: below, with the engine off and running. 0 = never |
 
 ## Console (USB serial, 115200, and over CAN)
 
@@ -344,6 +356,11 @@ All LVGL calls happen in the main loop. Other tasks hand off work through flags 
 2. Select the board and PSRAM settings above
 3. Upload
 
+Or `tools/build.sh`: builds `build/<version>/CURRENT-GAUGE_<version>.bin` for an update over CAN or Wi-Fi, without this computer's folder names in it (a build in the Arduino IDE has them).
+
+### Tests
+`tests/run.sh` runs the sketch and its Wi-Fi code on a Mac, against stand-ins for the hardware (what it needs is at its top). The screenshots go to `build/tests/screens/`.
+
 ## File Structure
 
 ```
@@ -367,6 +384,8 @@ All LVGL calls happen in the main loop. Other tasks hand off work through flags 
 ├── images/                                    # LVGL image assets (.h) and source images
 ├── M1 General 0x640 0x650 0x670 Ver5.dbc      # M1 CAN definitions
 ├── M1_Cruise_0x661_v1 (...).dbc               # M1 cruise control CAN definitions
+├── tests/                                     # Tests that run on the computer: run.sh
+├── tools/build.sh                             # Builds the firmware image
 └── sim/                                       # Screen preview: build.py and hardware stand-ins (hw/)
 ```
 

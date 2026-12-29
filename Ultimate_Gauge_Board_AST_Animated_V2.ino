@@ -10,7 +10,7 @@
 
 // Firmware version. The tag lets an updater check that an image is gauge firmware and read its version
 // (AstoCAN Config app, over CAN: CanConf.h).
-#define FW_VERSION_STR "1.8.0-dev2"
+#define FW_VERSION_STR "1.8.0-dev3"
 extern "C" __attribute__((used)) const char FW_TAG[] = "ASTONGAUGE-FW:AstonGauge:" FW_VERSION_STR ":";
 #if GAUGE_BOARD != GAUGE_BOARD_ORIGINAL
 extern "C" __attribute__((used)) const char HW_TAG[] = "ASTONGAUGE-HW:" BOARD_HW_ID ":";   // which board it's for (CanConf.h)
@@ -140,6 +140,10 @@ SemaphoreHandle_t display_data_mutex = NULL;
 #define AMBIENT_FALLBACK_KPA 101.3f
 volatile float ambient_press_kpa = AMBIENT_FALLBACK_KPA;
 
+// Engine_Speed (0x640 B0-1, rpm), for the low battery notice
+volatile uint16_t engine_rpm = 0;
+volatile unsigned long last_rpm_time = 0;   // 0 = never received
+
 // Knock retard per cylinder (raw x0.1 °), from 0x64B (cylinders 1-8) and 0x65A (9-12).
 // SIG_KNOCK_RETARD holds the worst of them. Hold display_data_mutex.
 #define KNOCK_CYLINDERS 12
@@ -165,6 +169,7 @@ typedef struct {
   float trans_hot;                        // Gearbox °F: red at or above
   float fuel_temp_hot;                    // Fuel temp °F: red at or above
   float knock_red;                        // Knock retard °: red at or above
+  float batt_low, batt_run_low;           // Battery V: notice below, engine off / running (0 = never)
 } GaugeConfig;
 
 GaugeConfig cfg;
@@ -195,6 +200,8 @@ static const CfgItem CFG_ITEMS[] = {
   { "trans_hot",     &cfg.trans_hot,     250, 0,   350, 0, "°F",  "Gearbox temp: red at or above" },
   { "fuel_temp_hot", &cfg.fuel_temp_hot, 140, 0,   300, 0, "°F",  "Fuel temp: red at or above" },
   { "knock_red",     &cfg.knock_red,     1.0, 0.1, 20,  1, "°",   "Knock retard: red at or above" },
+  { "batt_low",      &cfg.batt_low,      11.8, 0,  16,  1, "V",   "Battery: notice below, engine off (0 = never)" },
+  { "batt_run_low",  &cfg.batt_run_low,  12.8, 0,  16,  1, "V",   "Battery: notice below, engine running (0 = never)" },
 };
 const uint8_t NUM_CFG_ITEMS = sizeof(CFG_ITEMS) / sizeof(CFG_ITEMS[0]);
 
@@ -706,6 +713,9 @@ void receive_can_task(void *arg) {
           update_signal(SIG_MAP, be16(&message.data[2]), now_msg);
           // Inlet_Air_Temperature: bit 39|16@0- = B4-B5, signed, x0.1 °C
           update_signal(SIG_IAT, (int16_t)be16(&message.data[4]), now_msg);
+          // Engine_Speed: bit 7|16@0+ = B0-B1, x1 rpm
+          engine_rpm = be16(&message.data[0]);
+          last_rpm_time = now_msg;
           break;
 
         case 0x642:
@@ -1427,6 +1437,7 @@ void loop(void) {
 
   // The gauge's own state, after a long press of Prev; and its notes for the restart log
   update_status_overlay();
+  update_battery_notice();
   restart_log_tick(bridge_on() && bridge_wifi() == BR_WIFI_ON, current_speed_x10 / 10);
 
   // USB console: the same commands as over CAN
@@ -1720,10 +1731,10 @@ bool status_dismiss() {
   return true;
 }
 
-// A button press puts either box away
+// A button press puts any box away
 bool box_dismiss() {
-  const bool status = status_dismiss(), wifi = bridge_box_dismiss();
-  return status || wifi;
+  const bool status = status_dismiss(), wifi = bridge_box_dismiss(), batt = battery_dismiss();
+  return status || wifi || batt;
 }
 
 void status_show() {
@@ -1780,6 +1791,77 @@ void update_status_overlay() {
   }
   shown = true;
   drawn = now;
+}
+
+// ============================================================================
+// LOW BATTERY NOTICE
+// ============================================================================
+// A box over the left gauge when the battery (0x649) stays below a setting: batt_low with the engine off (it has been
+// drained: the gauge restarts when it dips further), batt_run_low with it running (it isn't charging). It goes after
+// a while or with a button press, and comes back every few minutes while it lasts. Main loop only (LVGL).
+
+#define BATT_LOW_MS 10000                  // Low for this long first: longer than the starter runs
+#define BATT_SHOW_MS 15000
+#define BATT_AGAIN_MS 300000
+#define BATT_RPM 400                       // The engine runs: above cranking speed
+#define BATT_CHARGE_MS 20000               // After a start, time for the alternator to bring the voltage up
+static unsigned long batt_until = 0;       // 0 = no box
+
+bool battery_dismiss() {
+  if (!batt_until) return false;
+  batt_until = 0;
+  return true;
+}
+
+void update_battery_notice() {
+  static lv_obj_t *box = NULL, *label = NULL;
+  static unsigned long last = 0, since = 0, run_since = 0, shown_at = 0;
+  static uint8_t kind = 0, shown_kind = 0;   // 0 not low, 1 engine off, 2 engine running
+  static bool up = false;
+  const unsigned long now = millis();
+  if (!main_screen_loaded_time || (up == (batt_until != 0) && now - last < 100)) return;   // Put away: at once
+  last = now;
+
+  xSemaphoreTake(display_data_mutex, portMAX_DELAY);
+  const bool known = signals[SIG_BATTERY].valid;
+  const int v = signals[SIG_BATTERY].raw;    // x0.1 V
+  xSemaphoreGive(display_data_mutex);
+  const unsigned long seen = last_rpm_time;
+  const bool running = seen && ms_since(last_rpm_time) < CAN_DATA_TIMEOUT_MS && engine_rpm >= BATT_RPM;
+  if (!running) run_since = 0; else if (!run_since) run_since = now;
+  const bool settled = running && now - run_since >= BATT_CHARGE_MS;
+  const float limit = !running ? cfg.batt_low : settled ? cfg.batt_run_low : 0;
+  const uint8_t k = known && v < (int)lroundf(limit * 10) ? (running ? 2 : 1) : 0;
+  if (k != kind) { kind = k; since = now; if (batt_until && k != shown_kind) batt_until = 0; }
+
+  // Whatever else is on the screen needs it more
+  const bool busy = warn_shown >= 0 || ecu_warning_shown || status_until || bridge_box_until || cc_ota_active || cc_ota_restarting;
+  if (busy) batt_until = 0;
+  else if (kind && !batt_until && now - since >= BATT_LOW_MS && (kind != shown_kind || now - shown_at >= BATT_AGAIN_MS)) {
+    shown_kind = kind;
+    shown_at = now;
+    batt_until = now + BATT_SHOW_MS;
+    if (!batt_until) batt_until = 1;
+    Serial.printf("Battery low: %d.%d V, engine %s\n", v / 10, v % 10, running ? "running" : "off");
+  }
+  if (batt_until && (int32_t)(now - batt_until) >= 0) batt_until = 0;
+
+  if (!batt_until) {
+    if (up) lv_obj_add_flag(box, LV_OBJ_FLAG_HIDDEN);
+    up = false;
+    return;
+  }
+  static int drawn = -1;
+  if (up && v == drawn) return;
+  drawn = v;
+  if (!box) box = gauge_box(false, 12, &label);
+  char text[48];
+  snprintf(text, sizeof(text), "%s\n%d.%d V\n%s", kind == 2 ? "Battery not charging" : "Battery low", v / 10, v % 10,
+           kind == 2 ? "Engine running" : "Engine off");
+  lv_label_set_text(label, text);
+  lv_obj_center(label);
+  if (!up) { lv_obj_move_foreground(box); lv_obj_clear_flag(box, LV_OBJ_FLAG_HIDDEN); }
+  up = true;
 }
 
 // ============================================================================
