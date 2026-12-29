@@ -31,6 +31,7 @@ lv_obj_t *launch_img = NULL;
 lv_obj_t *exhaust_bypass_img = NULL;
 lv_obj_t *two_step_img = NULL;
 lv_obj_t *peak_recall_img = NULL;
+lv_obj_t *logging_icon = NULL;
 lv_obj_t *wifi_icon = NULL;
 
 // ECU Warning labels (one per gauge half)
@@ -207,6 +208,23 @@ void main_scr_init(void) {
   lv_label_set_text(odometer_value, "00000.0");
   lv_obj_set_pos(odometer_value, 80, 205);
   lv_obj_add_style(odometer_value, &style_label_title, 0);
+
+  // Logging Status Icon: a red ring and dot, a little taller than the odometer's digits (y 207-226) and centered on them
+  logging_icon = lv_obj_create(main_scr);
+  lv_obj_remove_style_all(logging_icon);
+  lv_obj_set_size(logging_icon, 24, 24);
+  lv_obj_set_pos(logging_icon, 30, 205);
+  lv_obj_set_style_radius(logging_icon, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_border_width(logging_icon, 2, 0);
+  lv_obj_set_style_border_color(logging_icon, lv_color_make(240, 24, 24), 0);
+  lv_obj_set_style_border_opa(logging_icon, LV_OPA_COVER, 0);
+  lv_obj_t *dot = lv_obj_create(logging_icon);
+  lv_obj_remove_style_all(dot);
+  lv_obj_set_size(dot, 12, 12);
+  lv_obj_center(dot);
+  lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+  lv_obj_set_style_bg_color(dot, lv_color_make(240, 24, 24), 0);
+  lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
 
   trip_label = lv_label_create(main_scr);
   lv_label_set_text_static(trip_label, "Trip 1");

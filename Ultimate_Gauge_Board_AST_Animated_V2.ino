@@ -10,7 +10,7 @@
 
 // Firmware version. The tag lets an updater check that an image is gauge firmware and read its version
 // (AstoCAN Config app, over CAN: CanConf.h).
-#define FW_VERSION_STR "1.8.0-dev4"
+#define FW_VERSION_STR "1.8.0-dev5"
 extern "C" __attribute__((used)) const char FW_TAG[] = "ASTONGAUGE-FW:AstonGauge:" FW_VERSION_STR ":";
 #if GAUGE_BOARD != GAUGE_BOARD_ORIGINAL
 extern "C" __attribute__((used)) const char HW_TAG[] = "ASTONGAUGE-HW:" BOARD_HW_ID ":";   // which board it's for (CanConf.h)
@@ -54,6 +54,7 @@ struct ScreenKey { Hold hold; uint8_t from = 0; };
 volatile unsigned long last_tcs_time = 0;
 volatile unsigned long last_launch_time = 0;
 volatile unsigned long last_two_step_time = 0;
+volatile unsigned long last_logging_time = 0;
 volatile unsigned long last_exhaust_bypass_time = 0;
 unsigned long main_screen_loaded_time = 0; // 0 = still on boot screen
 #define ICON_STARTUP_SHOW_MS 2000  // Show all icons for 2s after the main screen loads
@@ -704,7 +705,7 @@ void receive_can_task(void *arg) {
 
       // The values below are in 11-bit data frames, and whole: the M1 always sends 8 bytes
       const uint32_t id = message.identifier;
-      const uint8_t need = id == 0x6F1 ? 1 : id == 0x17C ? 2 : id == 0x6A8 ? 6 : 8;
+      const uint8_t need = id == 0x6F1 || id == 0x178 ? 1 : id == 0x17C ? 2 : id == 0x6A8 ? 6 : 8;
       const bool ours = !message.extd && !message.rtr && message.data_length_code >= need;
 
       xSemaphoreTake(display_data_mutex, portMAX_DELAY);
@@ -786,6 +787,11 @@ void receive_can_task(void *arg) {
         case 0x670:
           // Fuel_Composition: B5, x1 %
           update_signal(SIG_ETHANOL, message.data[5], now_msg);
+          break;
+
+        case 0x178:
+          // Light on the steering wheel's button: byte 0, bit 6 = the ECU is recording a log
+          if ((message.data[0] >> 6) & 0x01) last_logging_time = now_msg;
           break;
 
         case 0x17C: {
@@ -1291,7 +1297,7 @@ bool status_recent(const volatile unsigned long &last_seen) {
 // Update status icon visibility
 void update_status_icons() {
   static int8_t cruise_shown = -1, tcs_shown = -1, launch_shown = -1;
-  static int8_t two_step_shown = -1, exhaust_bypass_shown = -1, peak_recall_shown = -1;
+  static int8_t two_step_shown = -1, exhaust_bypass_shown = -1, peak_recall_shown = -1, logging_shown = -1;
   static const lv_image_dsc_t *peak_recall_src = NULL;
 
   if (main_screen_loaded_time == 0) {
@@ -1306,6 +1312,7 @@ void update_status_icons() {
   set_icon_visible(launch_img,                startup || status_recent(last_launch_time),         launch_shown);
   set_icon_visible(two_step_img,              startup || status_recent(last_two_step_time),       two_step_shown);
   set_icon_visible(exhaust_bypass_img,        startup || status_recent(last_exhaust_bypass_time), exhaust_bypass_shown);
+  set_icon_visible(logging_icon,              startup || status_recent(last_logging_time),        logging_shown);
 
   // Peak recall icon swaps image between recall and clear modes
   bool show_peak_recall = startup || max_recall_active;

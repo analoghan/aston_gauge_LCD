@@ -123,6 +123,7 @@ It goes after 15 s, with a button press, or when the voltage is back, and return
 | Launch Control | 0x64E | B3 bit 5 | Shown while active (500 ms timeout) |
 | 2-Step | 0x650 | B7 bit 6 | Shown while active (500 ms timeout) |
 | Exhaust Bypass | 0x6A8 | B5 (non-zero) | Shown while active (500 ms timeout) |
+| Logging (from 1.8.0) | 0x178 | B0 bit 6 | Red record symbol left of the odometer, shown while the ECU records a log (500 ms timeout) |
 | Peak Recall | 0x17C | B1 bit 6 | Shown during peak recall. Swaps to the "clear" image after a 3 s hold |
 
 All icons are shown for 2 s after the boot screen finishes.
@@ -133,6 +134,7 @@ The TWAI controller accepts all IDs. Filtering is done in software in `receive_c
 
 | ID | Signals used | Scaling |
 |----|--------------|---------|
+| 0x178 | Steering wheel button light: ECU logging (B0 bit 6) | bit flag |
 | 0x17C | Keypad: next / previous screen, peak recall | bit flags (see Controls) |
 | 0x640 | Engine_Speed (B0-1), Inlet_Manifold_Pressure (B2-3), Inlet_Air_Temperature (B4-5, signed) | ×1 rpm, ×0.1 kPa absolute, ×0.1 °C |
 | 0x642 | Ignition_Timing (B4-5, signed) | ×0.1 ° |
