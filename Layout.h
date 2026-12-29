@@ -15,6 +15,9 @@
 //       def: a built-in value's own colors (its thresholds are settings); none for a CAN signal
 //   graph=<low>:<high> | off  its last 10 seconds under the number, on this scale (in the unit shown), with lines where
 //       its color changes (Graph.h). The AFRs have one unless it's off
+//   bar=<low>:<high> | off  instead: a bar on this scale, colored as the number is, with a marker at the value and a
+//       tick at its peak. Without limits it fills, from 0 if that's on the scale. b=knock: a bar for each cylinder. The
+//       temperatures, pressures, injector duty and knock have one unless it's off
 //   map=<raw>:<text>,...  this text instead of the number for these raw values (up to 8, 7 characters each;
 //       more map= keys add to the list)
 //   w <key=value ...>   a warning (up to 8): a value, described as for a gauge (b= or c= ...; m= k= its unit), and
@@ -54,8 +57,9 @@ typedef struct {
   float    mul, add;               // -> the unit shown
   uint8_t  decimals, color;
   float    c1, c2;                 // Color thresholds, in the unit shown
-  bool     own_graph;              // graph= given (or else a built-in value's own)
-  float    graph_lo, graph_hi;     // The graph's scale, in the unit shown; both 0: none
+  bool     no_graph, no_bar;       // graph=off, bar=off: not even a built-in value's own
+  bool     bar;                    // A bar, not a graph
+  float    graph_lo, graph_hi;     // The graph's or bar's scale, in the unit shown; both 0: none
   uint8_t  nmap;
   GaugeText map[LAYOUT_MAP_MAX];
 } Gauge;
@@ -109,6 +113,7 @@ static volatile bool lay_pending = false;
 volatile int16_t screen_goto = -1;     // "screen <n>": for the main loop
 static bool warn_reset = false;        // The layout changed: the warnings start over (main loop)
 static bool gr_forget = false;         // ...and the graphs (Graph.h)
+static volatile int16_t bar_low_forget = -1;   // The peaks of this screen were cleared: its bars' lowest values too
 
 // Only used at boot and by commands (run_command runs one at a time), so in PSRAM: 32 KB of scarce internal RAM saved
 struct LayoutEdit {
@@ -145,10 +150,9 @@ float gauge_value(const Gauge &g, int32_t raw) {        // As shown
   return gauge_base(g, raw) * g.mul + g.add;
 }
 
-lv_color_t gauge_color(const Gauge &g, int32_t raw) {
-  float v = gauge_value(g, raw);
+lv_color_t gauge_color_at(const Gauge &g, float v, float base) {   // v: as shown; base: before m= and k=
   switch (g.color) {
-    case COL_DEF:    return (g.b && g.b->g.color) ? g.b->g.color(gauge_base(g, raw)) : COLOR_WHITE;
+    case COL_DEF:    return (g.b && g.b->g.color) ? g.b->g.color(base) : COLOR_WHITE;
     case COL_ABOVE:  return v >= g.c1 ? COLOR_RED : COLOR_WHITE;
     case COL_BELOW:  return v < g.c1 ? COLOR_RED : COLOR_WHITE;
     case COL_BELOW0: return (v > 0 && v < g.c1) ? COLOR_RED : COLOR_WHITE;
@@ -158,13 +162,16 @@ lv_color_t gauge_color(const Gauge &g, int32_t raw) {
   }
 }
 
+lv_color_t gauge_color(const Gauge &g, int32_t raw) { return gauge_color_at(g, gauge_value(g, raw), gauge_base(g, raw)); }
+
 const char *gauge_text(const Gauge &g, int32_t raw) {    // Text instead of the number, or NULL
   for (uint8_t i = 0; i < g.nmap; i++) if (g.map[i].raw == raw) return g.map[i].text;
   if (g.b && g.b->g.text && !g.nmap) return g.b->g.text(gauge_base(g, raw));
   return NULL;
 }
 
-bool gauge_has_graph(const Gauge &g) { return g.graph_hi > g.graph_lo; }
+bool gauge_has_picture(const Gauge &g) { return g.graph_hi > g.graph_lo; }   // A graph or a bar
+bool gauge_has_graph(const Gauge &g) { return gauge_has_picture(g) && !g.bar; }
 
 // Where its color changes, in the unit shown: how many (up to 2)
 int gauge_limits(const Gauge &g, float out[2]) {
@@ -327,14 +334,20 @@ static bool gauge_key(Gauge &g, const char *k, char *v) {
     if (have != ARGS[c]) return lay_fail("col=%s: wrong number of thresholds", v);
     if ((a && !num(a, &g.c1)) || (b && !num(b, &g.c2))) return lay_fail("col=%s: thresholds are numbers", v);
     g.color = c;
-  } else if (!strcmp(k, "graph")) {
+  } else if (!strcmp(k, "graph") || !strcmp(k, "bar")) {
     char *b = strchr(v, ':');
-    g.own_graph = true;
+    const bool bar = *k == 'b', off = !strcmp(v, "off");
+    (bar ? g.no_bar : g.no_graph) = off;
+    if (gauge_has_picture(g) && g.bar != bar) {
+      if (off) return true;
+      return lay_fail("graph= or bar=, not both");
+    }
     g.graph_lo = g.graph_hi = 0;
-    if (!strcmp(v, "off")) return true;
+    g.bar = bar;
+    if (off) return true;
     if (b) *b++ = 0;
     if (!b || !num(v, &g.graph_lo) || !num(b, &g.graph_hi) || !(g.graph_hi > g.graph_lo) || !isfinite(g.graph_hi - g.graph_lo))
-      return lay_fail("graph= is <low>:<high>, or off");
+      return lay_fail("%s= is <low>:<high>, or off", k);
   } else if (!strcmp(k, "map")) {     // Adds to the list: a long one can go on several lines (+ map=...)
     for (char *save = NULL, *item = strtok_r(v, ",", &save); item; item = strtok_r(NULL, ",", &save)) {
       char *t = strchr(item, ':');
@@ -422,7 +435,8 @@ static bool gauge_finish(Gauge &g, uint16_t custom_signal, bool need_title = tru
     if (!g.own_title) strlcpy(g.title, g.b->g.title, sizeof(g.title));
   }
   if (g.decimals == 255) g.decimals = g.b ? g.b->g.decimals : 0;
-  if (g.b && !g.own_graph && g.b->graph_hi > g.b->graph_lo) {   // Its own graph, in the layout's unit
+  if (g.b && !gauge_has_picture(g) && !(g.b->bar ? g.no_bar : g.no_graph) && g.b->graph_hi > g.b->graph_lo) {   // Its own, in the layout's unit
+    g.bar = g.b->bar;
     const float a = g.b->graph_lo * g.mul + g.add, b = g.b->graph_hi * g.mul + g.add;
     g.graph_lo = a < b ? a : b; g.graph_hi = a < b ? b : a;
   }

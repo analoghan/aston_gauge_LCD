@@ -147,7 +147,6 @@ The TWAI controller accepts all IDs. Filtering is done in software in `receive_c
 | 0x650 | 2-step (B7 bit 6) | bit flag |
 | 0x651 | Exhaust_Lambda_Bank_1 (B2), Exhaust_Lambda_Bank_2 (B3) | ×0.01 λ (×14.7 for AFR) |
 | 0x659 | Vehicle_Speed (B4-5) | ×0.1 km/h |
-| 0x65A | Ignition_Cyl_9..12_Trim_Knock (B0-3), only for engines with more than 8 cylinders | ×0.1 ° |
 | 0x661 | Cruise_Enable (B0 bits 7-6), Cruise_State_On (B0 bit 5), Cruise_Speed_Display (B1 bits 3-0 + B2) | enum, flag, ×0.1 km/h |
 | 0x670 | Fuel_Composition (B5) | ×1 % |
 | 0x6A8 | Exhaust bypass (B5) | non-zero = active |
@@ -210,6 +209,7 @@ A gauge shows a built-in value, `b=<key>` (`layout keys` lists them: `ect`, `oil
 | `d=0\|1\|2` | Decimals |
 | `col=…` | `def` (a built-in value's own colors, thresholds from the settings), `none`, `above:<red at or above>`, `below:<red below>`, `below0:<red below, while above 0>`, `temp:<blue below>:<red at or above>`, `range:<low>:<high>` (green between, red outside), in the unit shown |
 | `graph=<low>:<high>` | The last 10 seconds under the number, on this scale (in the unit shown), with grey lines where its color changes. The two AFRs have one from 10 to 18 without asking; `graph=off` takes it away. The ECU's warning text takes its place while a warning is on |
+| `bar=<low>:<high>` | Instead of a graph (from 1.8.0): a bar on this scale. With limits it has a zone for each of the number's colors and a marker at the value; without, it fills, from 0 if that's on the scale (boost). A tick shows the peak, or for a value that's only bad when low (oil and fuel pressure) the lowest since the engine has run for 10 s; clearing the peaks clears both. For `b=knock` it's a small bar for each of the 8 cylinders, with a line at the limit. During peak recall it shows the peaks. Coolant, oil, intake, gearbox and fuel temperature, oil and fuel pressure, boost, injector duty and knock have one without asking; `bar=off` takes it away |
 | `map=<raw>:<text>,…` | A word instead of the number for these raw values: up to 8, 7 characters each (more `map=` keys add to the list) |
 
 For example, the M1's coolant temperature from its DBC, in °F, blue when cold and red when hot, and the built-in battery voltage with two decimals:
@@ -369,7 +369,7 @@ Or `tools/build.sh`: builds `build/<version>/CURRENT-GAUGE_<version>.bin` for an
 ├── Screens.cpp/h                              # LVGL screen layout, styles, boot animation
 ├── CANBus_Driver.cpp/h                        # TWAI (CAN) setup
 ├── CanConf.h                                  # Configuration and firmware updates over CAN (AstoCAN protocol)
-├── Graph.h                                   # A value's last 10 seconds, drawn under its number
+├── Graph.h                                   # A value's last 10 seconds, or a bar, drawn under its number
 ├── RestartLog.h                              # Why the gauge last started, and what was going on before
 ├── GaugeWifi.h                                # The Wi-Fi radio: the gauge's own network, or a home network
 ├── WifiHome.h                                 # The home network's settings and the 'wifi' commands

@@ -10,7 +10,7 @@
 
 // Firmware version. The tag lets an updater check that an image is gauge firmware and read its version
 // (AstoCAN Config app, over CAN: CanConf.h).
-#define FW_VERSION_STR "1.8.0-dev3"
+#define FW_VERSION_STR "1.8.0-dev4"
 extern "C" __attribute__((used)) const char FW_TAG[] = "ASTONGAUGE-FW:AstonGauge:" FW_VERSION_STR ":";
 #if GAUGE_BOARD != GAUGE_BOARD_ORIGINAL
 extern "C" __attribute__((used)) const char HW_TAG[] = "ASTONGAUGE-HW:" BOARD_HW_ID ":";   // which board it's for (CanConf.h)
@@ -110,7 +110,7 @@ enum SignalId {
   SIG_GEARBOX_TEMP,   // 0x64F B4,    x1 -40 offset → °C
   SIG_FUEL_TEMP,      // 0x649 B2,    x1 -40 offset → °C
   SIG_IGN_TIMING,     // 0x642 B4-5,  signed x0.1 °
-  SIG_KNOCK_RETARD,   // Worst cylinder's Ignition_Cyl_N_Trim_Knock (0x64B cyl 1-8, 0x65A cyl 9-12), x0.1 °
+  SIG_KNOCK_RETARD,   // Worst cylinder's Ignition_Cyl_N_Trim_Knock (0x64B), x0.1 °
   SIG_COUNT
 };
 
@@ -144,10 +144,11 @@ volatile float ambient_press_kpa = AMBIENT_FALLBACK_KPA;
 volatile uint16_t engine_rpm = 0;
 volatile unsigned long last_rpm_time = 0;   // 0 = never received
 
-// Knock retard per cylinder (raw x0.1 °), from 0x64B (cylinders 1-8) and 0x65A (9-12).
+// Knock retard per cylinder (raw x0.1 °), from 0x64B.
 // SIG_KNOCK_RETARD holds the worst of them. Hold display_data_mutex.
-#define KNOCK_CYLINDERS 12
+#define KNOCK_CYLINDERS 8
 uint8_t knock_trim[KNOCK_CYLINDERS] = {};
+uint8_t knock_peaks[KNOCK_CYLINDERS] = {};   // Each one's most since the peaks were cleared
 uint8_t knock_worst_cyl = 0;  // Cylinder (1-based) with the most retard now; 0 = no retard
 uint8_t knock_peak_cyl = 0;   // Cylinder that set the peak shown in peak recall; 0 = none
 
@@ -236,7 +237,8 @@ typedef struct {
   const char *unit;                   // What g.scale gives
   const char *what;
   const float *limit[2];              // The settings its colors change at (NULL: none), lines on its graph
-  float       graph_lo, graph_hi;     // The scale of its graph (Graph.h); both 0: none unless the layout asks
+  float       graph_lo, graph_hi;     // The scale of its graph or bar (Graph.h); both 0: none unless the layout asks
+  bool        bar;                    // It's a bar
 } BuiltinGauge;
 
 // Cruise is enabled (Cruise_Enable = Cruise Control or Speed Limit) with live 0x661 data.
@@ -256,41 +258,41 @@ static lv_color_t (*const afr_color)(float) = [](float v) {
 static const BuiltinGauge BUILTINS[] = {
   { "ect",        { "ECT °F",      SIG_COOLANT_TEMP, [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
       [](float v) { return (v < cfg.ect_cold) ? COLOR_BLUE : (v >= cfg.ect_hot) ? COLOR_RED : COLOR_WHITE; } },
-    "°F", "Coolant temperature", { &cfg.ect_cold, &cfg.ect_hot } },
+    "°F", "Coolant temperature", { &cfg.ect_cold, &cfg.ect_hot }, 60, 260, true },
   { "oil_psi",    { "Oil PSI",     SIG_OIL_PRESS,    [](float r) { return r * 0.1f / 6.895f; }, 0,
       [](float v) { return (v > 0 && v < cfg.oil_psi_low) ? COLOR_RED : COLOR_WHITE; } },
-    "PSI", "Oil pressure", { &cfg.oil_psi_low } },
+    "PSI", "Oil pressure", { &cfg.oil_psi_low }, 0, 100, true },
   // AFR (Lambda × 14.7), green 12-16, red otherwise
   { "afr1",       { "AFR B1",      SIG_LAMBDA_B1,    [](float r) { return r * 0.01f * 14.7f; }, 1, afr_color },
     "AFR", "Air/fuel ratio, bank 1", { &cfg.afr_low, &cfg.afr_high }, 10, 18 },
   { "afr2",       { "AFR B2",      SIG_LAMBDA_B2,    [](float r) { return r * 0.01f * 14.7f; }, 1, afr_color },
     "AFR", "Air/fuel ratio, bank 2", { &cfg.afr_low, &cfg.afr_high }, 10, 18 },
   { "map",        { "MAP PSI",     SIG_MAP,          [](float r) { return (r * 0.1f - ambient_press_kpa) / 6.895f; }, 1, NULL }, // Absolute → gauge PSI
-    "PSI", "Boost (manifold pressure above the outside air)" },
+    "PSI", "Boost (manifold pressure above the outside air)", {}, -15, 20, true },
   { "speed",      { "Speed MPH",   SIG_SPEED,        [](float r) { return r * 0.1f / 1.60934f; }, 0, NULL },
     "mph", "Vehicle speed" },
   { "fuel_psi",   { "LS Fuel PSI", SIG_FUEL_PRESS,   [](float r) { return r * 0.1f / 6.895f; }, 0,
       [](float v) { return (v > 0 && v < cfg.fuel_psi_low) ? COLOR_RED : COLOR_WHITE; } },  // Low while running
-    "PSI", "Low-side fuel pressure", { &cfg.fuel_psi_low } },
+    "PSI", "Low-side fuel pressure", { &cfg.fuel_psi_low }, 0, 100, true },
   { "inj_duty",   { "Inj Duty %",  SIG_INJ_DUTY,     [](float r) { return r; }, 0,
       [](float v) { return (v >= cfg.inj_duty_high) ? COLOR_RED : COLOR_WHITE; } },
-    "%", "Injector duty cycle", { &cfg.inj_duty_high } },
+    "%", "Injector duty cycle", { &cfg.inj_duty_high }, 0, 100, true },
   { "ethanol",    { "Ethanol %",   SIG_ETHANOL,      [](float r) { return r; }, 0, NULL },
     "%", "Ethanol content" },
   { "battery",    { "Battery V",   SIG_BATTERY,      [](float r) { return r * 0.1f; }, 1, NULL },
     "V", "Battery voltage" },
   { "oil_temp",   { "Oil °F",      SIG_OIL_TEMP,     [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
       [](float v) { return (v < cfg.oil_cold) ? COLOR_BLUE : (v >= cfg.oil_hot) ? COLOR_RED : COLOR_WHITE; } },
-    "°F", "Oil temperature", { &cfg.oil_cold, &cfg.oil_hot } },
+    "°F", "Oil temperature", { &cfg.oil_cold, &cfg.oil_hot }, 60, 320, true },
   { "iat",        { "IAT °F",      SIG_IAT,          [](float r) { return r * 0.1f * 9.0f / 5.0f + 32.0f; }, 0,
       [](float v) { return (v >= cfg.iat_hot) ? COLOR_RED : COLOR_WHITE; } },
-    "°F", "Intake air temperature", { &cfg.iat_hot } },
+    "°F", "Intake air temperature", { &cfg.iat_hot }, 30, 200, true },
   { "trans_temp", { "Trans °F",    SIG_GEARBOX_TEMP, [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
       [](float v) { return (v >= cfg.trans_hot) ? COLOR_RED : COLOR_WHITE; } },
-    "°F", "Gearbox temperature", { &cfg.trans_hot } },
+    "°F", "Gearbox temperature", { &cfg.trans_hot }, 60, 300, true },
   { "fuel_temp",  { "Fuel °F",     SIG_FUEL_TEMP,    [](float r) { return (r - 40) * 9.0f / 5.0f + 32.0f; }, 0,
       [](float v) { return (v >= cfg.fuel_temp_hot) ? COLOR_RED : COLOR_WHITE; } },
-    "°F", "Fuel temperature", { &cfg.fuel_temp_hot } },
+    "°F", "Fuel temperature", { &cfg.fuel_temp_hot }, 30, 200, true },
   { "timing",     { "Timing °",    SIG_IGN_TIMING,   [](float r) { return r * 0.1f; }, 1, NULL },
     "°", "Ignition timing" },
   // Knock retard: worst cylinder, named in the title
@@ -301,7 +303,7 @@ static const BuiltinGauge BUILTINS[] = {
         if (cyl) snprintf(buf, len, "Knock Cyl %u", (unsigned)cyl);
         else snprintf(buf, len, "Knock");
       } },
-    "°", "Knock retard, worst cylinder", { &cfg.knock_red } },
+    "°", "Knock retard, worst cylinder", { &cfg.knock_red }, 0, 5, true },
   { "cruise",     { "Cruise",      SIG_CRUISE_ON,    [](float r) { return r; }, 0,
       [](float v) { return (v >= 1) ? COLOR_GREEN : COLOR_WHITE; },
       [](float v) { return (v >= 1) ? "On" : "Off"; } },
@@ -363,7 +365,7 @@ bool screen_redraw_pending = false;
 #include "GaugeWifi.h" // The Wi-Fi radio: the gauge's own network, or the home network
 #include "Bridge.h"   // Wi-Fi to CAN bridge, for the AstoCAN Config app; the Wi-Fi's remembered on/off
 #include "RestartLog.h"  // Why the gauge last started, and what was going on before
-#include "Graph.h"    // A value's last seconds, under its number
+#include "Graph.h"    // A value's last seconds, or a bar, under its number
 
 // New firmware starts unconfirmed: it confirms itself after 10 s of running, or, after an update over CAN,
 // when the app confirms it (CanConf.h). A crash or a restart before that and the bootloader goes back to the
@@ -636,6 +638,7 @@ void update_signal(int id, int32_t raw, unsigned long now) {
 void update_knock(unsigned long now) {
   uint8_t worst = 0, cyl = 0;
   for (int i = 0; i < KNOCK_CYLINDERS; i++) {
+    if (knock_trim[i] > knock_peaks[i]) knock_peaks[i] = knock_trim[i];
     if (knock_trim[i] > worst) {
       worst = knock_trim[i];
       cyl = i + 1;
@@ -726,12 +729,6 @@ void receive_can_task(void *arg) {
         case 0x64B:
           // Ignition_Cyl_1..8_Trim_Knock: B0-B7, x0.1 °
           for (int i = 0; i < 8; i++) knock_trim[i] = message.data[i];
-          update_knock(now_msg);
-          break;
-
-        case 0x65A:
-          // Ignition_Cyl_9..12_Trim_Knock: B0-B3, x0.1 ° (only sent for engines with more than 8 cylinders)
-          for (int i = 0; i < 4; i++) knock_trim[8 + i] = message.data[i];
           update_knock(now_msg);
           break;
 
@@ -832,7 +829,9 @@ void receive_can_task(void *arg) {
                 signals[screen.right.signal].max = signals[screen.right.signal].raw;
                 if (screen.left.signal == SIG_KNOCK_RETARD || screen.right.signal == SIG_KNOCK_RETARD) {
                   knock_peak_cyl = knock_worst_cyl;
+                  memcpy(knock_peaks, knock_trim, sizeof(knock_peaks));
                 }
+                bar_low_forget = mode;
               }
               max_clear_active = true;
               max_recall_start_time = now_msg;

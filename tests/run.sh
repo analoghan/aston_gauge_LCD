@@ -26,7 +26,7 @@ run() {
 screens() {
   local d=$O/screens t; mkdir -p "$d"; export SIM=$O/sim
   python3 "$P/sim/build.py" --out "$SIM" > "$d/build.log" 2>&1 || { fail preview-build "$d/build.log"; grep -m5 error "$d/build.log"; return; }
-  for t in wifi-button status update-box switching warnings graph home-wifi battery; do run $t "$d" node "$T/screens/$t.js" & done; wait
+  for t in wifi-button status update-box switching warnings graph home-wifi battery bars; do run $t "$d" node "$T/screens/$t.js" & done; wait
 }
 
 host() {     # <name> <port>: build/tests/<name>/host
